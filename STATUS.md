@@ -1,6 +1,6 @@
 # STATUS — Farol (Hack-mas Fly.io)
 
-Atualizado: 2026-12-26 (sáb), ~14:25 BRT. Build local nesta máquina: **a conta Fly está bloqueada no billing, não existe Sprite ainda.**
+Atualizado: 2026-12-26 (sáb), ~14:25 BRT (passos 1 a 3 concluídos localmente). Build local nesta máquina: **a conta Fly está bloqueada no billing, não existe Sprite ainda.**
 
 ## Resumo
 
@@ -10,7 +10,8 @@ Atualizado: 2026-12-26 (sáb), ~14:25 BRT. Build local nesta máquina: **a conta
 | 1. Automation acordando | **Pendente (Sprite)** | definição escrita em `ops/sprite-setup.sh`, nunca executada |
 | 2. Laço de reparo checkpoint → verificação → rollback | **Feito** contra o simulador | 80 testes verdes; 11 testes de integração do laço por HTTP real; mutações conferidas |
 | 2. Reparo contra o Horizon real | **Pendente (token admin)** | cliente escrito e testado contra o simulador; teste ponta a ponta real a fazer |
-| 3. Sala de controle completa + "quebre agora" | a fazer | — |
+| 3. Sala de controle completa + "quebre agora" | **Feito** (local) | 83 testes verdes; demo real no relógio de verdade: 78 s do clique ao reparo verificado; screenshots conferidos |
+| 3. URL pública do Sprite | **Pendente (Sprite)** | hoje só em `127.0.0.1` |
 
 ## Passo 1: feito, e como foi provado
 
@@ -57,6 +58,17 @@ Atualizado: 2026-12-26 (sáb), ~14:25 BRT. Build local nesta máquina: **a conta
 
 **Risco conhecido pro teste real**: se a trava real for falta de cota do modelo do pipeline, o dedup (que também usa modelo) pode estar parado junto. Nesse caso o reparo escreve as notas, mas a pós-verificação falha em `written_in_feed` e o Farol faz rollback + escala, que é o comportamento certo. Só o teste com o token vai dizer qual caso acontece de verdade.
 
+## Passo 3: feito (local), e como foi provado
+
+**O que a sala de controle mostra** (`src/web/page.ts`, `src/serve.ts`): "Right now" com o último veredito de cada raia; raias LIVE e SAMPLE separadas, cada uma com as últimas 7 manhãs (deadline cumprido ou não, tipo de trava com a linha da tabela, evidência e limiar de cada verificação, cada passo do reparo, as duas verificações com os números, checkpoints, ids pra revisão humana quando houver, custo da rodada em requisições, chamadas de modelo, tokens e duração); contadores de reparos tentados/verificados/desfeitos; a cerca; a tabela de decisão publicada; a lista honesta do que falta. Rodada em andamento atualiza a página a cada 4 s, sem JavaScript. Visual: fundo liso, um acento, sem gradiente/badge/emoji, caixa normal.
+
+**"Quebre agora"** (`POST /break`): três modos, **só o simulador**: (1) fila de pontuação travada → reparo verificado; (2) pontuação + dedup parados → o reparo escreve, a verificação falha, rollback e escalada; (3) coletor parado → fora da allowlist, escala. Cooldown de 120 s, um por vez, recusado com kill switch, modo validado. A falha simulada se cura sozinha em 20 min.
+
+**Provas**
+- `test/break.integration.test.ts`, pelo app inteiro (form POST → falha simulada → rodada SAMPLE em segundo plano → página): modo 1 termina `repaired` e a raia LIVE continua com **zero** rodadas; modo 2 termina `rolled_back`; modo 3 termina `coleta_parada`/`escalated` sem reparo; cooldown recusa e não cria rodada; modo inválido = 400; kill switch desabilita o botão e não cria rodada.
+- **Demo real, relógio de verdade** (servidor local, 26/12 14:17 BRT): POST `/break` modo 1 → `fila_pontuacao_travada` por R5 → 7 passos `ok` → 11 itens escritos → pré e pós-verificação aprovadas → **77,8 s de rodada, 82 s do clique ao fim**. Meta da missão: < 3 min.
+- Screenshots em Chromium headless (página durante a rodada e depois, rodada expandida) conferidos a olho; deles saíram 6 correções de texto/layout (espaço solto, plural, custo "0 s" durante a rodada, dias vazios compactos, URL interna do simulador escondida, tempo de demo medido no texto).
+
 ## Decisões que a pesquisa mudou (com fonte)
 
 1. **O que o rollback desfaz.** Restore de checkpoint de Sprite "substitui o filesystem e os serviços e reinicia; tudo escrito desde o checkpoint some" e restore é operação de fora (flyctl/API com token da org); de dentro só existe `sprite-env checkpoints create` (fonte: https://docs.fly.io/sprites/concepts/checkpoints.md). Um restore automático apagaria a própria evidência do reparo que falhou e exigiria token da org dentro do Sprite. Decisão: antes de cada reparo, **dois checkpoints**: o do Sprite (ponto de recuperação do ambiente, restore pelo humano) e um snapshot do `state/` do Farol (restaurado automaticamente no rollback). A trilha de auditoria fica fora do `state/`, então sobrevive ao rollback.
@@ -67,7 +79,7 @@ Atualizado: 2026-12-26 (sáb), ~14:25 BRT. Build local nesta máquina: **a conta
 
 ## Próximo passo
 
-Passo 3: sala de controle completa + gatilho "quebre agora" (só o simulador, com cooldown e kill switch), testado ponta a ponta pelo app inteiro.
+Passo 4 da ordem de build: memória Pinecone (incidentes e histórias como vetores, busca de incidente parecido ao acordar, dedupe do brief, autoavaliação de ontem publicada) e arquivo Box (brief + relatório do incidente + log de decisões). Os dois dependem dos conectores do Sprite: dá pra escrever os clientes contra a doc e testar contra stubs, como fiz com o pontuador, mas a prova real fica pendente até existir Sprite. O campo `selfGrade` e o `state/` (coberto pelo checkpoint) já estão no lugar pra isso.
 
 ## Bloqueios e pendências
 

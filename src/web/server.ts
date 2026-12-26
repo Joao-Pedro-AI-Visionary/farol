@@ -26,6 +26,8 @@ export interface ControlRoomDeps {
   /** Null disables the break-it-now control entirely. */
   readonly breakIt: ((mode: BreakMode) => Promise<BreakOutcome>) | null;
   readonly breakCooldownLeftSec: () => number;
+  /** Recent simulator events (breaks, heals), newest first, shown in the SAMPLE lane. */
+  readonly simEvents?: () => readonly { readonly at: string; readonly kind: string; readonly detail: string }[];
 }
 
 const SECURITY_HEADERS = {
@@ -75,7 +77,7 @@ export function createControlRoom(deps: ControlRoomDeps): Server {
           now: deps.now(),
           lanes: [
             { source: 'LIVE', title: 'Real Radar pipeline', description: `Real production data from ${deps.config.liveBaseUrl}. Read through public routes; admin access: ${deps.config.liveAdmin.mode}; writes ${deps.config.repair.liveWritesEnabled ? 'enabled' : 'disabled'}.`, runs: live },
-            { source: 'SAMPLE', title: 'Simulator', description: 'Synthetic pipeline with the same API shape, for break-it-now demos and tests. Nothing here is real news.', runs: sample },
+            { source: 'SAMPLE', title: 'Simulator', description: 'Synthetic pipeline with the same API shape, for break-it-now demos and tests. Nothing here is real news.', runs: sample, events: deps.simEvents?.() ?? [] },
           ],
           breakForm: deps.breakIt
             ? { enabled: !deps.config.repair.killSwitch, cooldownLeftSec: deps.breakCooldownLeftSec(), message: lastMessage }
@@ -137,7 +139,7 @@ export function createControlRoom(deps: ControlRoomDeps): Server {
       }
       const out = await deps.breakIt(mode as BreakMode);
       lastMessage = out.message;
-      res.writeHead(303, { location: out.runId ? `/?run=${encodeURIComponent(out.runId)}#sample` : '/#break', ...SECURITY_HEADERS });
+      res.writeHead(303, { location: out.accepted ? '/#sample' : '/#break', ...SECURITY_HEADERS });
       res.end();
       return;
     }

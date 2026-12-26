@@ -6,7 +6,7 @@
 import { parseArgs } from 'node:util';
 import { createApp, type AppOptions } from './app.ts';
 import type { DataSource, RunTrigger } from './domain.ts';
-import { createControlRoom } from './web/server.ts';
+import { createAppServer } from './serve.ts';
 
 export async function main(argv: string[], appOptions: AppOptions = {}): Promise<number> {
   const { positionals, values } = parseArgs({
@@ -39,21 +39,14 @@ export async function main(argv: string[], appOptions: AppOptions = {}): Promise
     return run.outcome === 'error' ? 1 : 0;
   }
 
-  const room = createControlRoom({
-    config: app.config,
-    stores: app.stores,
-    log: app.log,
-    now: () => app.clock.now(),
-    fence: app.fence(),
-    pending: app.pending(),
-    breakIt: null,
-    breakCooldownLeftSec: () => 0,
-  });
+  const { server: room, idle } = createAppServer(app);
   await new Promise<void>((resolve) => room.listen(app.config.port, app.config.host, resolve));
   app.log.info('control room listening', { host: app.config.host, port: app.config.port });
   const stop = (): void => {
     room.close();
-    void app.close().then(() => process.exit(0));
+    void idle()
+      .then(() => app.close())
+      .then(() => process.exit(0));
   };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);

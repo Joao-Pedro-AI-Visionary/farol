@@ -27,6 +27,7 @@ export interface LaneData {
   readonly title: string;
   readonly description: string;
   readonly runs: readonly MorningRun[];
+  readonly events?: readonly { readonly at: string; readonly kind: string; readonly detail: string }[];
 }
 
 export interface PageData {
@@ -51,6 +52,7 @@ function deadlineText(run: MorningRun, tz: string): string {
 }
 
 function costText(run: MorningRun): string {
+  if (run.outcome === 'in_progress') return 'Running';
   const c = run.cost;
   const llm = c.llmCalls > 0 ? `, ${c.llmCalls} model calls, ${c.promptTokens + c.completionTokens} tokens` : ', no model calls';
   return `${c.httpRequests} HTTP requests${llm}, ${(c.durationMs / 1000).toFixed(1)} s`;
@@ -89,10 +91,10 @@ function runDetails(run: MorningRun, tz: string): string {
         .map((c) => `<tr><td><code>${esc(c.id)}</code></td><td>${esc(c.outcome)}<br><span class="muted">${esc(c.summary)}</span></td><td>${evidenceTable(c.evidence)}</td><td>${evidenceTable(c.thresholds)}</td></tr>`)
         .join('')}</tbody></table>
 <p>Decision: row <strong>${esc(dx.ruleId)}</strong>, ${esc(dx.rule)}</p>`
-    : '<p>No diagnosis yet.</p>';
+    : '<p>Observing: reading the pipeline. The queue trend needs two samples a minute apart, so the diagnosis lands about a minute in.</p>';
   const obs = run.observation;
   const obsLine = obs
-    ? `<p class="muted">Read ${esc(obs.baseUrl)}; first response ${esc(obs.api.firstResponseMs ?? 'none')} ms${obs.api.coldStart ? ' (cold start)' : ''}; queue read by ${esc(obs.pending?.method ?? 'none')}${obs.api.adminError ? `; admin access failed: ${esc(obs.api.adminError)}` : ''}.</p>`
+    ? `<p class="muted">Read ${obs.source === 'SAMPLE' ? 'the SAMPLE simulator' : esc(obs.baseUrl)}; first response ${esc(obs.api.firstResponseMs ?? 'none')} ms${obs.api.coldStart ? ' (cold start)' : ''}; queue read by ${esc(obs.pending?.method ?? 'none')}${obs.api.adminError ? `; admin access failed: ${esc(obs.api.adminError)}` : ''}.</p>`
     : '';
   const esc8 = run.escalation
     ? `<h4>Escalation</h4><p>${esc(run.escalation.reason)}</p><ul>${run.escalation.actions.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>`
@@ -100,6 +102,8 @@ function runDetails(run: MorningRun, tz: string): string {
   return `${obsLine}${checks}${run.repair ? repairSection(run.repair, tz) : ''}${esc8}${run.error ? `<p class="warn">Error: ${esc(run.error)}</p>` : ''}
 <p class="muted">Self-grade of this call: ${esc(run.selfGrade ?? 'not built yet (build step 4, Pinecone memory)')}. Decision log: <a href="/api/runs/${esc(run.id)}/log">/api/runs/${esc(run.id)}/log</a>, run record: <a href="/api/runs/${esc(run.id)}">/api/runs/${esc(run.id)}</a>.</p>`;
 }
+
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 function lane(l: LaneData, cfg: AppConfig, now: Date, open: string | null): string {
   const tz = cfg.thresholds.timezone;
@@ -120,10 +124,10 @@ function lane(l: LaneData, cfg: AppConfig, now: Date, open: string | null): stri
   const mornings = days
     .map((day) => {
       const runs = byDay.get(day) ?? [];
-      if (runs.length === 0) return `<li class="morning"><h3>${esc(day)}</h3><p class="muted">No run this day.</p></li>`;
+      if (runs.length === 0) return `<li class="morning empty"><span class="day">${esc(day)}</span> <span class="muted">no run</span></li>`;
       return `<li class="morning"><h3>${esc(day)}</h3><ul class="runs">${runs
         .map(
-          (r) => `<li class="run"><details${open === r.id || r.outcome === 'in_progress' ? ' open' : ''}><summary><span class="time">${esc(fmtTime(r.startedAt, tz))}</span> <span class="state">${esc(r.diagnosis ? STATE_LABELS[r.diagnosis.state] : 'Observing')}</span> <code>${esc(r.diagnosis?.state ?? '')}</code> ${esc(r.diagnosis?.ruleId ?? '')}. ${esc(OUTCOME_LABEL[r.outcome])}. <span class="muted">${esc(deadlineText(r, tz))}. ${esc(costText(r))}. Trigger: ${esc(r.trigger)}.</span>${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</summary>${runDetails(r, tz)}</details></li>`,
+          (r) => `<li class="run"><details${open === r.id || r.outcome === 'in_progress' ? ' open' : ''}><summary><span class="time">${esc(fmtTime(r.startedAt, tz))}</span> <span class="state">${esc(r.diagnosis ? STATE_LABELS[r.diagnosis.state] : 'Observing')}</span>${r.diagnosis ? ` <code>${esc(r.diagnosis.state)}</code> ${esc(r.diagnosis.ruleId)}` : ''}. ${esc(OUTCOME_LABEL[r.outcome])}. <span class="muted">${esc(deadlineText(r, tz))}. ${esc(costText(r))}. Trigger: ${esc(r.trigger)}.</span>${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</summary>${runDetails(r, tz)}</details></li>`,
         )
         .join('')}</ul></li>`;
     })
@@ -131,7 +135,8 @@ function lane(l: LaneData, cfg: AppConfig, now: Date, open: string | null): stri
   return `<section class="lane" id="${esc(l.source.toLowerCase())}">
 <h2><span class="src">${esc(l.source)}</span> ${esc(l.title)}</h2>
 <p>${esc(l.description)}</p>
-<p class="counters">Last 7 days: ${counters.runs} runs, ${counters.attempted} repairs attempted, ${counters.verified} verified, ${counters.rolledBack} rolled back.</p>
+<p class="counters">Last 7 days: ${plural(counters.runs, 'run')}, ${plural(counters.attempted, 'repair')} attempted, ${counters.verified} verified, ${counters.rolledBack} rolled back.</p>
+${l.events && l.events.length ? `<details class="events"><summary>Simulator events</summary><ul>${l.events.map((e) => `<li><span class="muted">${esc(fmtTime(e.at, tz))}</span> ${esc(e.kind)}: ${esc(e.detail)}</li>`).join('')}</ul></details>` : ''}
 <ol class="timeline">${mornings}</ol>
 </section>`;
 }
@@ -143,7 +148,7 @@ function breakSection(b: NonNullable<PageData['breakForm']>): string {
   const disabled = !b.enabled || b.cooldownLeftSec > 0;
   return `<section class="break" id="break">
 <h2>Break it now</h2>
-<p>Stalls the SAMPLE pipeline on demand, then wakes Farol on it. Only the simulator can be broken from here; the live pipeline is never touched by this button. A run takes about two minutes because the queue trend needs two samples a minute apart.</p>
+<p>Stalls the SAMPLE pipeline on demand, then wakes Farol on it. Only the simulator can be broken from here; the live pipeline is never touched by this button. A run takes under two minutes (78 s measured from the click to a verified repair), most of it the minute between the two queue samples.</p>
 <form method="post" action="/break">${options}
 <button type="submit"${disabled ? ' disabled' : ''}>Break the sample pipeline</button>
 ${b.cooldownLeftSec > 0 ? `<span class="muted">Available again in ${b.cooldownLeftSec} s.</span>` : ''}
@@ -151,6 +156,19 @@ ${!b.enabled ? '<span class="muted">Disabled: the kill switch is engaged.</span>
 </form>
 ${b.message ? `<p class="note">${esc(b.message)}</p>` : ''}
 </section>`;
+}
+
+function nowSection(d: PageData): string {
+  const tz = d.config.thresholds.timezone;
+  const rows = d.lanes
+    .map((l) => {
+      const r = l.runs[0];
+      if (!r) return `<li><span class="src">${esc(l.source)}</span> No run yet.</li>`;
+      const state = r.diagnosis ? `${STATE_LABELS[r.diagnosis.state]} (<code>${esc(r.diagnosis.state)}</code>, row ${esc(r.diagnosis.ruleId)})` : 'Observing';
+      return `<li><span class="src">${esc(l.source)}</span> ${state}. ${esc(OUTCOME_LABEL[r.outcome])}. <span class="muted">Last run ${esc(fmtTime(r.startedAt, tz))}, ${esc(costText(r))}.</span></li>`;
+    })
+    .join('');
+  return `<section id="now"><h2>Right now</h2><ul class="now">${rows}</ul></section>`;
 }
 
 function decisionTable(cfg: AppConfig): string {
@@ -196,6 +214,8 @@ button{background:var(--accent);color:#fff;border:0;padding:8px 14px;font:inheri
 button[disabled]{opacity:.45;cursor:not-allowed}
 .note{border-left:3px solid var(--accent);padding-left:10px}
 .step{font-family:ui-monospace,monospace;font-size:12.5px}
+.now{list-style:none;padding:0}.now li{margin:4px 0}
+.morning.empty{padding:2px 0 2px 14px;font-size:13px}.day{font-weight:600}
 `;
 
 export function renderPage(d: PageData, open: string | null): string {
@@ -206,6 +226,7 @@ ${d.inProgress ? '<meta http-equiv="refresh" content="4">' : ''}
 <h1>Farol</h1>
 <p>The lighthouse keeper of a daily AI-news video pipeline. Before the ${String(d.config.deadline.hour).padStart(2, '0')}:${String(d.config.deadline.minute).padStart(2, '0')} deadline (${esc(tz)}) it reads the pipeline, diagnoses it with a decision table in code, repairs only a stalled scoring queue behind a checkpoint, verifies the repair or rolls it back, and escalates everything else. It never publishes anything.</p>
 <p class="muted">Page rendered ${esc(fmtTime(d.now.toISOString(), tz))}. LIVE and SAMPLE data are kept in separate lanes and never mixed.${d.inProgress ? ' A run is in progress; this page refreshes every 4 s.' : ''}</p>
+${nowSection(d)}
 ${d.breakForm ? breakSection(d.breakForm) : ''}
 ${d.lanes.map((l) => lane(l, d.config, d.now, open)).join('')}
 <section id="fence"><h2>The fence</h2><ul>${d.fence.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></section>
