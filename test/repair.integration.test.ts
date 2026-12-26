@@ -75,7 +75,7 @@ async function scenario(s: Scenario, fn: (r: Result) => void | Promise<void>): P
       observe: { reader: f.reader, admin: f.admin, config: f.config.observe },
       http: f.http,
       thresholds: f.config.thresholds,
-      deadline: f.config.deadline,
+      deadlineAfterSlotMin: f.config.deadlineAfterSlotMin,
       clock: f.clock,
       log: f.log,
       repair,

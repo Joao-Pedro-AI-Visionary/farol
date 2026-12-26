@@ -55,7 +55,28 @@ export function createLocalStateCheckpointer(opts: { stateDir: string; checkpoin
   };
 }
 
-/** Runs inside a Sprite only. NOT YET VERIFIED on a real Sprite (no Sprite exists yet). */
+/**
+ * The version id (`v7`) from `sprite-env checkpoints create` output. Verified on the real
+ * Sprite 2026-12-26: it prints JSON like {"id":"cp:<volume>:v1","drives":[{"local_id":"v1",...}],...}
+ * from an interactive exec session. `fly sprites restore <version>` takes the short id.
+ */
+export function parseSpriteCheckpointId(stdout: string): string | null {
+  const out = stdout.trim();
+  try {
+    const j = JSON.parse(out) as { id?: unknown; drives?: { local_id?: unknown }[] };
+    const local = j.drives?.[0]?.local_id;
+    if (typeof local === 'string' && /^v\d+$/.test(local)) return local;
+    if (typeof j.id === 'string') {
+      const tail = j.id.split(':').pop() ?? '';
+      if (/^v\d+$/.test(tail)) return tail;
+    }
+    return null;
+  } catch {
+    return /(?:^|[\s:"])(v\d+)\b/.exec(out)?.[1] ?? null;
+  }
+}
+
+/** Runs inside a Sprite only (an exec session or a service; the docs say the HTTP POST exec API returns 409). */
 export function createSpriteCheckpointer(opts: { spriteName: string; clock: Clock; required: boolean; bin?: string }): Checkpointer {
   const bin = opts.bin ?? 'sprite-env';
   return {
@@ -68,11 +89,9 @@ export function createSpriteCheckpointer(opts: { spriteName: string; clock: Cloc
             reject(new Error(`sprite-env checkpoints create failed: ${(stderr || err.message).trim().slice(0, 300)}`));
             return;
           }
-          // The docs show flyctl naming checkpoints v1, v2...; take that id when printed, else the first output line.
-          const out = stdout.trim();
-          const id = /\bv\d+\b/.exec(out)?.[0] ?? out.split('\n')[0]?.trim() ?? '';
-          if (id === '') {
-            reject(new Error('sprite-env checkpoints create printed no checkpoint id'));
+          const id = parseSpriteCheckpointId(stdout);
+          if (id === null) {
+            reject(new Error(`sprite-env checkpoints create printed no checkpoint version: ${stdout.trim().slice(0, 200)}`));
             return;
           }
           resolve({ kind: 'sprite', id, createdAt: opts.clock.now().toISOString() });

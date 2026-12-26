@@ -48,7 +48,7 @@ export function createAppServer(app: App): ServeHandle {
     now: () => app.clock.now(),
     fence: app.fence(),
     pending: app.pending(),
-    breakIt,
+    breakIt: app.config.readOnly ? null : breakIt,
     breakCooldownLeftSec: cooldownLeftSec,
     simEvents: () => app.sim.world.state.events.slice(-6).reverse(),
   });

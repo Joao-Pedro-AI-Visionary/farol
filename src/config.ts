@@ -77,13 +77,22 @@ export interface AppConfig {
    */
   readonly liveAdmin: { readonly mode: AdminMode; readonly baseUrl: string };
   readonly llm: LlmConfig | null;
-  /** Local time of the morning deadline the agent guards. */
-  readonly deadline: LocalTime;
+  /**
+   * A scheduled run guards the latest due collection slot; its deadline is that
+   * slot plus this many minutes (default 75: 07:30 -> 08:45, 16:30 -> 17:45, i.e.
+   * the 08:15/17:15 wake plus its 20 min budget plus 10 min margin).
+   */
+  readonly deadlineAfterSlotMin: number;
   readonly thresholds: Thresholds;
   readonly observe: ObserveConfig;
   readonly repair: RepairConfig;
   /** Break-it-now may run at most once per this many seconds. */
   readonly breakCooldownSec: number;
+  /**
+   * FAROL_READONLY=on: no action routes at all (no break-it-now). For a public,
+   * read-only view; the full control room stays behind the Sprite's private URL auth.
+   */
+  readonly readOnly: boolean;
 }
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -141,7 +150,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     liveBaseUrl,
     liveAdmin,
     llm,
-    deadline: parseHHMM(env['FAROL_DEADLINE'] ?? '07:30'),
+    deadlineAfterSlotMin: num(env, 'FAROL_DEADLINE_AFTER_SLOT_MIN', 75, 0, 720),
     thresholds: {
       collectionSlots: slots,
       timezone: env['FAROL_TIMEZONE']?.trim() || 'America/Sao_Paulo',
@@ -173,6 +182,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
       postCommitDelaySec: num(env, 'FAROL_POST_COMMIT_DELAY_SEC', 15, 0, 600),
     },
     breakCooldownSec: num(env, 'FAROL_BREAK_COOLDOWN_SEC', 120, 0, 3600),
+    readOnly: flag(env, 'FAROL_READONLY'),
   };
 }
 

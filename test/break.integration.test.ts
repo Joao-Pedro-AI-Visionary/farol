@@ -90,6 +90,33 @@ describe('break it now (whole app)', () => {
     }
   });
 
+  it('refuses cross-site posts, and has no action route at all in read-only mode', async () => {
+    const r = await room({ FAROL_BREAK_COOLDOWN_SEC: '0' });
+    try {
+      const hdr = { 'content-type': 'application/x-www-form-urlencoded' };
+      const evil = await fetch(`${r.base}/break`, { method: 'POST', redirect: 'manual', headers: { ...hdr, origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' }, body: 'mode=scoring' });
+      assert.equal(evil.status, 403);
+      const evilOrigin = await fetch(`${r.base}/break`, { method: 'POST', redirect: 'manual', headers: { ...hdr, origin: 'https://evil.example' }, body: 'mode=scoring' });
+      assert.equal(evilOrigin.status, 403);
+      assert.equal(r.app.stores.SAMPLE.listRuns(5).length, 0, 'a refused post creates no run');
+      const own = await fetch(`${r.base}/break`, { method: 'POST', redirect: 'manual', headers: { ...hdr, origin: r.base, 'sec-fetch-site': 'same-origin' }, body: 'mode=scoring' });
+      assert.equal(own.status, 303);
+      await r.handle.idle();
+      assert.equal(r.app.stores.SAMPLE.listRuns(5).length, 1);
+    } finally {
+      await r.close();
+    }
+    const ro = await room({ FAROL_READONLY: 'on' });
+    try {
+      const html = await (await fetch(`${ro.base}/`)).text();
+      assert.doesNotMatch(html, /<form/);
+      assert.equal((await post(ro.base, 'scoring')).status, 404);
+      assert.equal(ro.app.stores.SAMPLE.listRuns(5).length, 0);
+    } finally {
+      await ro.close();
+    }
+  });
+
   it('is rate limited, validates the mode, and is refused under the kill switch', async () => {
     const r = await room();
     try {

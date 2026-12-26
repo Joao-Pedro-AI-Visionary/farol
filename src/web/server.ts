@@ -54,6 +54,25 @@ async function readForm(req: IncomingMessage, max = 2048): Promise<URLSearchPara
   return new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
 }
 
+/**
+ * Browsers reach the private Sprite URL with a sign-in cookie, so a form on another
+ * site could post here on the user's behalf. Refuse any request a browser marks as
+ * cross-site, or whose Origin is not this host. Non-browser clients send neither header.
+ */
+export function sameOrigin(req: IncomingMessage): boolean {
+  const site = req.headers['sec-fetch-site'];
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') return false;
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  if (origin === 'null') return false;
+  try {
+    const host = req.headers['x-forwarded-host'] ?? req.headers.host;
+    return new URL(origin).host === (Array.isArray(host) ? host[0] : host);
+  } catch {
+    return false;
+  }
+}
+
 export function createControlRoom(deps: ControlRoomDeps): Server {
   let lastMessage: string | null = null;
 
@@ -123,6 +142,11 @@ export function createControlRoom(deps: ControlRoomDeps): Server {
     if (method === 'POST' && path === '/break') {
       if (!deps.breakIt) {
         json(res, 404, { error: 'break-it-now is disabled' });
+        return;
+      }
+      if (!sameOrigin(req)) {
+        deps.log.warn('break-it-now refused: cross-site request', { origin: req.headers.origin ?? null, sec_fetch_site: req.headers['sec-fetch-site'] ?? null });
+        json(res, 403, { error: 'cross-site request refused' });
         return;
       }
       let form: URLSearchParams;

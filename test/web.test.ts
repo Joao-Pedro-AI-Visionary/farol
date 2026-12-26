@@ -21,6 +21,7 @@ function fakeRun(source: 'LIVE' | 'SAMPLE', id: string, note: string): MorningRu
     morning: '2026-12-26',
     startedAt: '2026-12-26T12:00:00.000Z',
     finishedAt: '2026-12-26T12:01:05.000Z',
+    guardedSlot: null,
     deadline: null,
     deadlineMet: null,
     observation,

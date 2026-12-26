@@ -4,13 +4,13 @@
 // step is appended to the decision log with its evidence.
 
 import type { Thresholds } from './config.ts';
-import { diagnose } from './diagnose.ts';
+import { diagnose, expectedSlot } from './diagnose.ts';
 import type { DataSource, Diagnosis, Escalation, MorningRun, Observation, RepairRecord, RunCost, RunOutcome, RunTrigger } from './domain.ts';
 import type { HttpClient } from './http.ts';
 import { scrub, type Logger } from './log.ts';
 import { observe, type ObserveDeps } from './observe.ts';
 import { newRunId, type DecisionLogEntry, type RunStore } from './store.ts';
-import { localDate, localDayKey, zonedToUtc, type Clock, type LocalTime } from './time.ts';
+import { localDayKey, MINUTE_MS, type Clock } from './time.ts';
 
 export interface RepairContext {
   readonly runId: string;
@@ -37,7 +37,8 @@ export interface AgentDeps {
   readonly observe: Omit<ObserveDeps, 'source' | 'log' | 'clock' | 'http' | 'thresholds'>;
   readonly http: HttpClient;
   readonly thresholds: Thresholds;
-  readonly deadline: LocalTime;
+  /** Deadline = guarded slot + this many minutes (scheduled runs only). */
+  readonly deadlineAfterSlotMin: number;
   readonly clock: Clock;
   readonly log: Logger;
   readonly repair: RepairFn | null;
@@ -75,8 +76,9 @@ export async function runMorning(deps: AgentDeps): Promise<MorningRun> {
   const id = newRunId(deps.source, started);
   const log = deps.log.child({ run: id, source: deps.source });
   const httpStart = deps.http.count;
-  const deadline =
-    deps.trigger === 'automation' ? zonedToUtc(localDate(started, th.timezone), deps.deadline, th.timezone).toISOString() : null;
+  // A scheduled run guards the latest due collection slot (the 08:15 wake guards 07:30, the 17:15 wake guards 16:30).
+  const guardedSlot = deps.trigger === 'automation' ? expectedSlot(started, th) : null;
+  const deadline = guardedSlot === null ? null : new Date(guardedSlot.getTime() + deps.deadlineAfterSlotMin * MINUTE_MS).toISOString();
 
   let run: MorningRun = {
     id,
@@ -85,6 +87,7 @@ export async function runMorning(deps: AgentDeps): Promise<MorningRun> {
     morning: localDayKey(started, th.timezone),
     startedAt: started.toISOString(),
     finishedAt: null,
+    guardedSlot: guardedSlot === null ? null : guardedSlot.toISOString(),
     deadline,
     deadlineMet: null,
     observation: null,

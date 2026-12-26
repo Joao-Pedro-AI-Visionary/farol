@@ -122,10 +122,9 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
     'Secrets: the admin token is read from the environment or, on the Sprite, attached by the connector gateway; it never enters code, logs or the repository.',
   ];
   const pending = (): string[] => [
-    'Sprite deployment: the Fly.io account is blocked on billing, so this control room runs locally for now.',
-    'Native Sprites 2 automation waking Farol before the morning deadline (definition written, not yet created).',
-    'Sprite checkpoint before each repair (sprite-env checkpoints create); local state checkpoints work today.',
-    'LIVE repair end to end against the real admin API (token not available yet).',
+    'LIVE repair end to end against the real admin API: the Horizon admin token is not available yet, so LIVE runs diagnose through public routes only.',
+    'Fly connectors (Custom API for the Horizon admin API, OpenRouter, Pinecone, Box) are not connected in the Fly dashboard yet.',
+    'Public read-only view for judges: this control room is private behind Sprite sign-in, because it can trigger break-it-now.',
     'Pinecone memory and self-grade, Box archive, Deepgram audio brief (build steps 4 and 5).',
   ];
 
@@ -176,7 +175,7 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
           observe: { reader: w.reader, admin: w.admin, config: config.observe },
           http: w.http,
           thresholds: config.thresholds,
-          deadline: config.deadline,
+          deadlineAfterSlotMin: config.deadlineAfterSlotMin,
           clock,
           log,
           repair: repairs[source],

@@ -87,7 +87,7 @@ describe('observe + diagnose against the SAMPLE simulator', () => {
       observe: { reader: f.reader, admin: f.admin, config: f.config.observe },
       http: f.http,
       thresholds: f.config.thresholds,
-      deadline: f.config.deadline,
+      deadlineAfterSlotMin: f.config.deadlineAfterSlotMin,
       clock: f.clock,
       log: f.log,
       repair: null,

@@ -45,10 +45,15 @@ const fmtTime = (iso: string | null, tz: string): string => {
   return new Date(iso).toLocaleString('en-GB', { timeZone: tz, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 };
 
+const fmtClock = (iso: string, tz: string): string => new Date(iso).toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' });
+
+const hhmm = (t: { readonly hour: number; readonly minute: number }): string => `${String(t.hour).padStart(2, '0')}:${String(t.minute).padStart(2, '0')}`;
+
 function deadlineText(run: MorningRun, tz: string): string {
   if (run.deadline === null) return 'No deadline (demo or manual run)';
-  if (run.deadlineMet === null) return `Deadline ${fmtTime(run.deadline, tz)}, pending`;
-  return `Deadline ${fmtTime(run.deadline, tz)}, ${run.deadlineMet ? 'met' : 'missed'}`;
+  const guards = run.guardedSlot ? `Guards the ${fmtClock(run.guardedSlot, tz)} collection, deadline` : 'Deadline';
+  if (run.deadlineMet === null) return `${guards} ${fmtTime(run.deadline, tz)}, pending`;
+  return `${guards} ${fmtTime(run.deadline, tz)}, ${run.deadlineMet ? 'met' : 'missed'}`;
 }
 
 function costText(run: MorningRun): string {
@@ -224,7 +229,7 @@ export function renderPage(d: PageData, open: string | null): string {
 ${d.inProgress ? '<meta http-equiv="refresh" content="4">' : ''}
 <title>Farol control room</title><style>${CSS}</style></head><body><main>
 <h1>Farol</h1>
-<p>The lighthouse keeper of a daily AI-news video pipeline. Before the ${String(d.config.deadline.hour).padStart(2, '0')}:${String(d.config.deadline.minute).padStart(2, '0')} deadline (${esc(tz)}) it reads the pipeline, diagnoses it with a decision table in code, repairs only a stalled scoring queue behind a checkpoint, verifies the repair or rolls it back, and escalates everything else. It never publishes anything.</p>
+<p>The lighthouse keeper of a daily AI-news video pipeline. After each collection (${esc(d.config.thresholds.collectionSlots.map(hhmm).join(' and '))}, ${esc(tz)}) a native Sprite automation wakes it; it reads the pipeline, diagnoses it with a decision table in code, repairs only a stalled scoring queue behind a checkpoint, verifies the repair or rolls it back, and escalates everything else. It never publishes anything.</p>
 <p class="muted">Page rendered ${esc(fmtTime(d.now.toISOString(), tz))}. LIVE and SAMPLE data are kept in separate lanes and never mixed.${d.inProgress ? ' A run is in progress; this page refreshes every 4 s.' : ''}</p>
 ${nowSection(d)}
 ${d.breakForm ? breakSection(d.breakForm) : ''}

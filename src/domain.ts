@@ -200,7 +200,9 @@ export interface MorningRun {
   readonly morning: string;
   readonly startedAt: string;
   readonly finishedAt: string | null;
-  /** The morning deadline this run guards; null for demo or off-schedule runs. */
+  /** The collection slot a scheduled run guards (07:30 or 16:30 local); null for demo or manual runs. */
+  readonly guardedSlot: string | null;
+  /** guardedSlot + deadlineAfterSlotMin: the feed must be healthy or repaired by then; null for demo or manual runs. */
   readonly deadline: string | null;
   readonly deadlineMet: boolean | null;
   readonly observation: Observation | null;

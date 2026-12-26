@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { createLocalStateCheckpointer, createSpriteCheckpointer } from '../src/checkpoint.ts';
+import { createLocalStateCheckpointer, createSpriteCheckpointer, parseSpriteCheckpointId } from '../src/checkpoint.ts';
 import { loadConfig } from '../src/config.ts';
 import { systemClock } from '../src/time.ts';
 import { statsOf, verifyDistribution, verifyPostCommit } from '../src/verify.ts';
@@ -84,11 +84,21 @@ describe('checkpoints', () => {
     }
   });
 
+  it('sprite: parses the real sprite-env JSON, the short form, and rejects output without a version', () => {
+    // Captured from the real Sprite on 2026-12-26 (volume id shortened).
+    const real = '{"checkpoint_id":"cp:czItdXB6:v1","drives":[{"checkpoint_id":null,"id":"cp:czItdXB6:v1","local_id":"v1","volume_id":"s2-upz-rootfs"}],"id":"cp:czItdXB6:v1","type":"checkpoint"}';
+    assert.equal(parseSpriteCheckpointId(real), 'v1');
+    assert.equal(parseSpriteCheckpointId('{"id":"cp:abc:v12"}'), 'v12');
+    assert.equal(parseSpriteCheckpointId('Created checkpoint v3'), 'v3');
+    assert.equal(parseSpriteCheckpointId('{"id":"cp:abcv9x"}'), null);
+    assert.equal(parseSpriteCheckpointId('ok'), null);
+  });
+
   it('sprite: parses the id printed by sprite-env, surfaces failures, and leaves restore to the operator', async () => {
     const root = mkdtempSync(join(tmpdir(), 'farol-spr-'));
     try {
       const ok = join(root, 'ok.sh');
-      writeFileSync(ok, '#!/bin/sh\n[ "$1 $2 $3" = "checkpoints create --comment" ] || exit 9\necho "Created checkpoint v7"\n');
+      writeFileSync(ok, '#!/bin/sh\n[ "$1 $2 $3" = "checkpoints create --comment" ] || exit 9\necho \'{"checkpoint_id":"cp:czItdXB6:v7","drives":[{"id":"cp:czItdXB6:v7","local_id":"v7","volume_id":"s2-x-rootfs"}],"id":"cp:czItdXB6:v7","type":"checkpoint"}\'\n');
       const bad = join(root, 'bad.sh');
       writeFileSync(bad, '#!/bin/sh\necho "409 conflict: not available through the HTTP exec API" >&2\nexit 1\n');
       chmodSync(ok, 0o755);
