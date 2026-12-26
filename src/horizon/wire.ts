@@ -26,6 +26,7 @@ export interface ItemDetail {
   readonly score: number | null;
   readonly fetched_at: string;
   readonly scored_at: string | null;
+  readonly published_at: string | null;
   readonly title: string;
 }
 
@@ -76,12 +77,14 @@ export function parseItemDetail(v: unknown): ItemDetail {
   }
   const score = v['score'];
   const scoredAt = v['scored_at'];
+  const publishedAt = v['published_at'];
   return {
     id: v['id'],
     status: v['status'] as ItemStatus,
     score: isNum(score) ? score : null,
     fetched_at: v['fetched_at'],
     scored_at: isIso(scoredAt) ? scoredAt : null,
+    published_at: isIso(publishedAt) ? publishedAt : null,
     title: strOr(v['title']),
   };
 }

@@ -40,6 +40,8 @@ fly sprites exec -o "$ORG" -s "$SPRITE" -- sh -lc "git clone '$REPO' /home/sprit
 #      FAROL_LLM_MODEL=<model id>
 #      FAROL_DATA_DIR=/home/sprite/farol-data
 #      FAROL_LIVE_WRITES=off   # flip to on only after the first supervised LIVE repair
+#      FAROL_SPRITE_CHECKPOINT=on   # sprite-env checkpoint before every repair (required)
+#      SPRITE_NAME=farol
 
 # 4. The control room as the Sprite's public http service (port 8080, 0.0.0.0).
 fly sprites exec -o "$ORG" -s "$SPRITE" -- sh -lc \
@@ -47,13 +49,15 @@ fly sprites exec -o "$ORG" -s "$SPRITE" -- sh -lc \
 fly sprites config update -o "$ORG" "$SPRITE" --url-auth public
 
 # 5. The morning wake: a native automation, São Paulo time, 45 min before the
-#    07:30 deadline, with a deliberate timeout and sleep-if-woken.
+#    07:30 deadline, with a deliberate timeout and sleep-if-woken. 20m because a
+#    real cold start of the Render API was measured at 212 s to first response
+#    (run live-20261226T170843Z-a4bd: 365 s in total, diagnosis only).
 #    Open question to verify on the Sprite: the docs say `sprite-env checkpoints
 #    create` returns 409 "through the HTTP exec API". If an exec automation
 #    counts as that, the run must be triggered through the http service instead.
 fly sprites automations create -o "$ORG" "$SPRITE" morning \
   --cron '45 6 * * *' --timezone America/Sao_Paulo \
-  --exec --after sleep_if_woken --timeout 10m \
+  --exec --after sleep_if_woken --timeout 20m \
   -- /bin/sh -lc 'cd /home/sprite/farol && set -a && . ./farol.env && set +a && node src/cli.ts run --source live --trigger automation'
 
 # 6. Verify.

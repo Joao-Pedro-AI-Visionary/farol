@@ -5,12 +5,15 @@
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { runMorning, type RepairFn } from './agent.ts';
-import { loadConfig, readAdminToken, type AppConfig, type Env } from './config.ts';
+import { createLocalStateCheckpointer, createSpriteCheckpointer, type Checkpointer } from './checkpoint.ts';
+import { loadConfig, readAdminToken, readLlmKey, type AppConfig, type Env } from './config.ts';
 import type { DataSource, MorningRun, RunTrigger } from './domain.ts';
 import { createHorizonAdmin, type HorizonAdmin } from './horizon/admin.ts';
 import { createHorizonReader, type HorizonReader } from './horizon/reader.ts';
 import { createHttpClient, type HttpClient } from './http.ts';
 import { createLogger, type Logger } from './log.ts';
+import { createRepair } from './repair.ts';
+import { createLlmScorer, createSampleHeuristicScorer, type Scorer } from './scorer.ts';
 import { createSim, type SimHandle } from './sim/server.ts';
 import { RunStore } from './store.ts';
 import { systemClock, type Clock } from './time.ts';
@@ -127,9 +130,33 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
   ];
 
   const base = { config, log, clock, stores, sim, wiring, fence, pending };
+  const scorerFor = (w: SourceWiring): Scorer | null => {
+    const llm = config.llm ? createLlmScorer({ baseUrl: config.llm.baseUrl, model: config.llm.model, http: w.http, apiKey: readLlmKey(env) }) : null;
+    if (w.source === 'LIVE') return llm; // never the heuristic scorer on real data
+    return (env['FAROL_SAMPLE_SCORER'] ?? '').trim() === 'llm' && llm ? llm : createSampleHeuristicScorer();
+  };
+  const checkpointersFor = (w: SourceWiring): Checkpointer[] => {
+    const list: Checkpointer[] = [createLocalStateCheckpointer({ stateDir: w.store.stateDir, checkpointsDir: join(w.store.root, 'checkpoints'), clock })];
+    if ((env['FAROL_SPRITE_CHECKPOINT'] ?? '').trim().toLowerCase() === 'on') {
+      list.unshift(createSpriteCheckpointer({ spriteName: env['SPRITE_NAME']?.trim() || 'farol', clock, required: true }));
+    }
+    return list;
+  };
+  const defaultRepair = (w: SourceWiring): RepairFn =>
+    createRepair({
+      source: w.source,
+      admin: w.admin,
+      reader: w.reader,
+      scorer: scorerFor(w),
+      checkpointers: checkpointersFor(w),
+      stateDir: w.store.stateDir,
+      config: config.repair,
+      clock,
+      log,
+    });
   const repairs: Record<DataSource, RepairFn | null> = {
-    LIVE: opts.repairFor ? opts.repairFor(base, wiring.LIVE) : null,
-    SAMPLE: opts.repairFor ? opts.repairFor(base, wiring.SAMPLE) : null,
+    LIVE: opts.repairFor ? opts.repairFor(base, wiring.LIVE) : defaultRepair(wiring.LIVE),
+    SAMPLE: opts.repairFor ? opts.repairFor(base, wiring.SAMPLE) : defaultRepair(wiring.SAMPLE),
   };
 
   return {

@@ -17,6 +17,8 @@ export interface HorizonReader {
   feedRecent(pageSize: number): Promise<{ items: FeedItem[]; ms: number }>;
   /** Scores of every projected item of the last `days` days, up to `maxPages` pages of 100. */
   feedScores(days: 7, maxPages: number): Promise<number[]>;
+  /** Ids of every projected item of the last `days` days, up to `maxPages` pages of 100. */
+  feedIds(days: 7, maxPages: number): Promise<number[]>;
   /** Item detail, or null when the id does not exist (404). */
   item(id: number): Promise<ItemDetail | null>;
   timeline(days: number): Promise<TimelineBucket[]>;
@@ -29,6 +31,16 @@ export function createHorizonReader(baseUrl: string, http: HttpClient): HorizonR
     if (res.status !== 200) throw new HorizonReadError(`GET ${path}: ${describeStatus(res)}`);
     return { json: res.json, ms: res.ms };
   };
+  const pages = async (days: number, maxPages: number): Promise<FeedItem[]> => {
+    const out: FeedItem[] = [];
+    for (let page = 1; page <= maxPages; page++) {
+      const { json } = await get(`/api/feed?sort=recent&period=${days}d&page_size=100&page=${page}`);
+      const items = parseFeedPage(json);
+      out.push(...items);
+      if (items.length < 100) break;
+    }
+    return out;
+  };
   return {
     baseUrl: base,
     async feedRecent(pageSize) {
@@ -36,14 +48,10 @@ export function createHorizonReader(baseUrl: string, http: HttpClient): HorizonR
       return { items: parseFeedPage(json), ms };
     },
     async feedScores(days, maxPages) {
-      const scores: number[] = [];
-      for (let page = 1; page <= maxPages; page++) {
-        const { json } = await get(`/api/feed?sort=recent&period=${days}d&page_size=100&page=${page}`);
-        const items = parseFeedPage(json);
-        for (const it of items) scores.push(it.score);
-        if (items.length < 100) break;
-      }
-      return scores;
+      return (await pages(days, maxPages)).map((it) => it.score);
+    },
+    async feedIds(days, maxPages) {
+      return (await pages(days, maxPages)).map((it) => it.item_id);
     },
     async item(id) {
       if (!Number.isInteger(id) || id <= 0) throw new HorizonReadError(`invalid item id ${id}`);

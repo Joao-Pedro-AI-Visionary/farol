@@ -1,6 +1,6 @@
 # STATUS — Farol (Hack-mas Fly.io)
 
-Atualizado: 2026-12-26 (sáb), ~14:30 BRT. Build local nesta máquina: **a conta Fly está bloqueada no billing, não existe Sprite ainda.**
+Atualizado: 2026-12-26 (sáb), ~14:25 BRT. Build local nesta máquina: **a conta Fly está bloqueada no billing, não existe Sprite ainda.**
 
 ## Resumo
 
@@ -8,7 +8,8 @@ Atualizado: 2026-12-26 (sáb), ~14:30 BRT. Build local nesta máquina: **a conta
 |---|---|---|
 | 1. Esqueleto: leitura do feed real, tabela de decisão, sala de controle mínima | **Feito** (local) | 49 testes verdes; rodada LIVE real contra a produção às 13:56 BRT: `saudavel` por R3 com evidência real |
 | 1. Automation acordando | **Pendente (Sprite)** | definição escrita em `ops/sprite-setup.sh`, nunca executada |
-| 2. Laço de reparo checkpoint → verificação → rollback | em andamento | — |
+| 2. Laço de reparo checkpoint → verificação → rollback | **Feito** contra o simulador | 80 testes verdes; 11 testes de integração do laço por HTTP real; mutações conferidas |
+| 2. Reparo contra o Horizon real | **Pendente (token admin)** | cliente escrito e testado contra o simulador; teste ponta a ponta real a fazer |
 | 3. Sala de controle completa + "quebre agora" | a fazer | — |
 
 ## Passo 1: feito, e como foi provado
@@ -35,6 +36,27 @@ Atualizado: 2026-12-26 (sáb), ~14:30 BRT. Build local nesta máquina: **a conta
 - **Rodada LIVE real** (`node src/cli.ts run --source live`, 26/12 13:56 BRT, só rotas públicas, sem token): 32 requisições, 66 s; coleta das 07:30 encontrada às 07:30:01, nota mais nova 07:30:24, fila vazia nas duas amostras (62 s) → `saudavel` por R3. Bate com a conferência manual que fiz antes no feed.
 - Sala de controle servida de verdade (porta local), página e JSONs conferidos; o teste da sala achou e corrigiu um bug real (regex de rota de run rejeitava o `T`/`Z` maiúsculo do id).
 
+## Passo 2: feito (contra o simulador), e como foi provado
+
+**O laço** (`src/repair.ts`): `fence → checkpoint → list_pending → stage → pre_commit_verify → commit → post_commit_verify`, e em qualquer verificação que falhe: `rollback + escalate`. Cada passo vai pro log de decisão com evidência e atualiza o arquivo da rodada ao vivo.
+- **Cerca**: só entra com `fila_pontuacao_travada`; kill switch (`FAROL_KILL_SWITCH`); sem acesso admin ou sem pontuador → escala; LIVE só escreve com `FAROL_LIVE_WRITES=on` (senão dry run: estagia e verifica, não escreve); teto de lote `FAROL_MAX_ITEMS_PER_REPAIR` (25); o cliente admin só tem as duas operações da allowlist.
+- **Checkpoint** antes de qualquer escrita: `local-state` (snapshot do `state/`, restaurado sozinho) e, no Sprite, `sprite-env checkpoints create` (obrigatório; se falhar, não repara). Restore do Sprite fica com o humano (o id vai na escalada).
+- **Estágio**: cada item pontuado pelo prompt exato do pipeline (`src/analysis.ts`) via endpoint compatível com OpenAI (no Sprite: gateway do OpenRouter, sem chave no Sprite). A linha de base de 7 dias é lida **antes** de qualquer chamada de modelo (base pequena demais → nenhuma chamada). Falha de pontuação acima de 50% → aborta sem escrever.
+- **Verificação pré-escrita**: base ≥ 20 notas; média do lote dentro de max(1,5; 3·dp/√n) da média de 7 dias; lote ≥ 5 com notas todas iguais = modelo quebrado; faixa 0..10.
+- **Escrita** item a item, para após 3 erros seguidos; `saved=false` (o pontuador do pipeline ganhou a corrida) é contado e é inofensivo.
+- **Verificação pós-escrita**, com até 4 esperas de 15 s pro dedup/projeção: itens saíram da fila; o Horizon guardou exatamente as notas estagiadas (relidas item a item); cada item escrito chegou ao feed (ou foi marcado `duplicate`). É isso que "frescor restaurado" quer dizer: o feed que o vídeo lê.
+- **Rollback**: restaura o `state/`, não grava `last-repair.json`, escala com a lista exata de ids escritos (a API não tem como despontuar). A trilha de auditoria sobrevive ao próprio rollback.
+
+**Provas** (`npm run check`: 80/80)
+- `test/repair.integration.test.ts`, simulador por HTTP real, 11 cenários: reparo verificado (todos os pendentes escritos via fallback, fila zerada, itens projetados, estado limpo, 7 passos na ordem); **modelo quebrado (nota 10 constante) barrado antes de qualquer escrita**, estado restaurado; **pontuação + dedup parados → escreve, a pós-verificação falha só em `written_in_feed`, rollback, escalada com os ids**, auditoria intacta; teto de lote (5 de 12+); kill switch (nada de checkpoint, modelo ou escrita); LIVE sem opt-in = dry run; coleta parada nunca chama o reparo; sem ponto de recuperação não repara; pontuador falhando aborta; sem pontuador escala; base pequena = zero chamadas de modelo.
+- `test/admin.integration.test.ts`: lista em ordem com limite, 401 com token errado, guarda `score IS NULL` (segundo save = `saved:false`), 400 pra análise inválida, recusa http fora de localhost, modo gateway só com `sprite.internal` e sem token, **redirect nunca seguido** (servidor hostil 302) e token fora do log.
+- `test/scorer.test.ts`, contra um stub compatível com OpenAI: prompt de sistema exato, temperatura 0, sem header de auth quando não há chave (modo gateway), chave local como Bearer e fora do log, saída fora do contrato rejeitada.
+- `test/verify-checkpoint.test.ts`: bordas da distribuição, as três checagens pós-escrita, snapshot/restore/poda do checkpoint local, ids validados contra path traversal, parse do id do `sprite-env` com um binário falso (o real está pendente).
+- **Teste de mutação** (prova de que os testes mordem): desligar o gate pré-escrita → 1 teste falha; rollback que não restaura nada → 2 falham; sanitizador de delimitador enfraquecido → 1 falha; R5 ignorando a tendência → 1 falha.
+- 2ª rodada LIVE real com o reparo já ligado (14:08 BRT): **o Render estava dormindo, primeira resposta em 212 s**, cold start detectado e registrado, espera de assentamento, `saudavel` por R3, 365 s no total. Por causa dessa medição, o timeout da Automation passou de 10 para 20 min em `ops/sprite-setup.sh`.
+
+**Risco conhecido pro teste real**: se a trava real for falta de cota do modelo do pipeline, o dedup (que também usa modelo) pode estar parado junto. Nesse caso o reparo escreve as notas, mas a pós-verificação falha em `written_in_feed` e o Farol faz rollback + escala, que é o comportamento certo. Só o teste com o token vai dizer qual caso acontece de verdade.
+
 ## Decisões que a pesquisa mudou (com fonte)
 
 1. **O que o rollback desfaz.** Restore de checkpoint de Sprite "substitui o filesystem e os serviços e reinicia; tudo escrito desde o checkpoint some" e restore é operação de fora (flyctl/API com token da org); de dentro só existe `sprite-env checkpoints create` (fonte: https://docs.fly.io/sprites/concepts/checkpoints.md). Um restore automático apagaria a própria evidência do reparo que falhou e exigiria token da org dentro do Sprite. Decisão: antes de cada reparo, **dois checkpoints**: o do Sprite (ponto de recuperação do ambiente, restore pelo humano) e um snapshot do `state/` do Farol (restaurado automaticamente no rollback). A trilha de auditoria fica fora do `state/`, então sobrevive ao rollback.
@@ -45,11 +67,12 @@ Atualizado: 2026-12-26 (sáb), ~14:30 BRT. Build local nesta máquina: **a conta
 
 ## Próximo passo
 
-Passo 2: laço de reparo (cerca → checkpoint → listar pendentes → estagiar notas pelo prompt exato → verificar distribuição → escrever → verificar frescor → ou rollback + escalada), com testes de integração contra o simulador: reparo verificado, gate pré-escrita barrando um modelo quebrado, pós-verificação falhando → rollback, kill switch, teto de lote, LIVE sem opt-in = dry run.
+Passo 3: sala de controle completa + gatilho "quebre agora" (só o simulador, com cooldown e kill switch), testado ponta a ponta pelo app inteiro.
 
 ## Bloqueios e pendências
 
 - **Sprite (billing bloqueado):** criar Sprite + limite de gasto, serviço http público, Automation das 06:45, checkpoint de Sprite real, conectores. Tudo escrito em `ops/sprite-setup.sh`, nada executado. A verificar no Sprite: se `sprite-env checkpoints create` funciona dentro de uma Automation exec (a doc diz que pelo HTTP exec API retorna 409) e se a imagem base tem Node 24.
-- **Token admin do Horizon:** não disponível. O teste ponta a ponta do reparo LIVE fica pendente.
+- **Token admin do Horizon:** não disponível. **Pendente: teste ponta a ponta do reparo LIVE**, nesta ordem: (1) `HORIZON_ADMIN_TOKEN` no ambiente, `FAROL_LIVE_WRITES` desligado → rodada LIVE em dry run (lê a fila de verdade, estagia, verifica, não escreve); (2) com você olhando, `FAROL_LIVE_WRITES=on` numa trava real; (3) no Sprite, trocar o token pelo conector Custom API.
+- **Modelo de pontuação:** sem chave/conector aqui, então o `LlmScorer` só foi testado contra um stub local. Pendente: uma chamada real pelo conector OpenRouter no Sprite e a escolha do modelo (`FAROL_LLM_MODEL`).
 - **Decisão sua (Jp):** horário do despertar. Deixei 06:45 (antes do slot das 07:30, como na missão), mas às 06:45 a coleta das 07:30 ainda não aconteceu, então o Farol confere a coleta das 16:30 de ontem. Se o "deadline" do vídeo depende da coleta das 07:30, o despertar certo é ~08:15. É só trocar o cron.
 - **Autor dos commits:** configurei localmente `Jpdev <jpdev@farol.invalid>` de propósito, pra não vazar o e-mail do trabalho num repositório pessoal e público. Troque pelo seu e-mail pessoal antes do push (`git config user.email ...` + `git rebase --root --exec 'git commit --amend --no-edit --reset-author'`).
