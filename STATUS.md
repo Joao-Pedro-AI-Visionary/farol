@@ -4,7 +4,7 @@ Atualizado: 2026-12-26 (sáb), ~16:10 BRT, fim do passe 5 (pernas reais dos cone
 
 ## Passe 5: pernas reais dos conectores (26/12, 15:40 a 16:10 BRT)
 
-**Resumo.** Os quatro conectores estão em uso de verdade a partir do Sprite: memória no **Pinecone**, arquivo no **Box**, brief em áudio no **Deepgram** e leitura da fila pela **API admin do Horizon via Custom API**. Os substitutos locais ficaram só como fallback explícito, e cada rodada registra e mostra o caminho que tomou. Release no ar: **`0d2138a76480`**, deploy terminado às **16:06 BRT**, antes da `guard-1630` das 17:15.
+**Resumo.** Os quatro conectores estão em uso de verdade a partir do Sprite: memória no **Pinecone**, arquivo no **Box**, brief em áudio no **Deepgram** e leitura da fila pela **API admin do Horizon via Custom API**. Os substitutos locais ficaram só como fallback explícito, e cada rodada registra e mostra o caminho que tomou. Release no ar: **`62bc2f4982df`**, deploy terminado às **16:32 BRT**, antes da `guard-1630` das 17:15.
 
 ### Conexões (fatos de `fly sprites connectors list`/`find --json`, 26/12 ~15:45 BRT)
 
@@ -64,13 +64,13 @@ Zero `followupErrors` nas quatro. Cada rodada arquiva `brief.md`, `incident-repo
 
 ### Suíte
 
-- Local: **119 testes, 119 passam** (`npm run check`, typecheck + testes).
-- No Sprite (deploy `0d2138a76480`): **119 testes, 118 passam, 0 falham, 1 pulado de propósito** (o teste do prompt byte a byte lê o fonte Go do horizon-go, que só existe nesta máquina).
+- Local: **120 testes, 120 passam** (`npm run check`, typecheck + testes).
+- No Sprite (deploy `62bc2f4982df`): **120 testes, 119 passam, 0 falham, 1 pulado de propósito** (o teste do prompt byte a byte lê o fonte Go do horizon-go, que só existe nesta máquina).
 - Novos: `test/voice.test.ts` (roteiro dentro do orçamento e a melhor primeiro; cliente Deepgram contra stub: `/v2/speak` pro Flux e `/v1/speak` pro Aura, sem `Authorization`, WAV reescrito e duração exata, 403/JSON/formato errado falham alto, host fora do gateway recusado); `test/connectors.test.ts` (sondas do Pinecone e do Box, dimensão errada recusada, upload binário byte a byte, rotas derivadas na config); `test/followup.integration.test.ts` (sonda falha → substituto rotulado com o motivo, no log e na rodada, e a rodada seguinte volta ao conector; áudio arquivado e guardado; sem brief confiante não há áudio; falha do Deepgram só vira erro de follow-up); `test/web.test.ts` (tabela de caminhos, player e rota do áudio, 404 sem áudio).
 
 ### Plataforma depois deste passe
 
-- Release no ar: **`0d2138a76480`** (deploy terminou às **16:06 BRT**). URL privada: GET anônimo `/api/runs` → 401, POST anônimo `/break` → 302.
+- Release no ar: **`62bc2f4982df`** (deploy terminou às **16:32 BRT**; `0d2138a76480` às 16:06 foi o das rodadas acima, e o `62bc2f` só acrescenta a espera do OAuth do Box). URL privada: GET anônimo `/api/runs` → 401, POST anônimo `/break` → 302.
 - Automations recriadas pelo deploy com os mesmos horários: `guard-1630` (próxima **hoje 17:15 BRT**, a primeira agendada de verdade, agora com as pernas reais) e `guard-0730` (27/12 08:15).
 - Checkpoints: **`v8`** (19:06Z, release `0d2138a76480`, **ponto de recuperação atual**), `v7` e `v6` (criados pelo próprio Farol antes dos reparos SAMPLE).
 - Gasto: limite US$ 5,00; uso do mês US$ 0,03 estimado.
@@ -78,7 +78,7 @@ Zero `followupErrors` nas quatro. Cada rodada arquiva `brief.md`, `incident-repo
 ### Riscos e coisas a conferir
 
 - **Primeiro acesso ao Pinecone depois de ocioso → 502** (duas vezes em 4 rodadas, as duas resolvidas no retry, com 20 s de atraso). Se os dois falharem, a rodada cai no substituto, rotulada. Conferir na `guard-1630`.
-- **Token OAuth do Box**: o `find --json` mostrava `token_expires_at 2026-12-26T19:27:44Z` (16:27 BRT). Espero que o gateway renove sozinho, mas ainda não vi isso acontecer. Se não renovar, a sonda do Box falha e a rodada arquiva no substituto, rotulada; aí é reconectar o Box no painel.
+- **Token OAuth do Box: janela de renovação medida.** O token expirava às 19:27:44Z. Sondas depois disso: 19:29:29Z, 19:30:01Z e 19:30:24Z → **500 `{"error":"gateway error: :oauth_unreachable"}`**. Às 19:30:45Z → 200, e o conector passou a mostrar `updated_at 19:30:47Z`, `token_expires_at 20:32:04Z`. Ou seja, o gateway renova sozinho, mas **com uns 3 minutos de buraco**. Correção no ar (`62bc2f4982df`): a sonda do Box espera esse erro específico (até 6 tentativas, 30 s entre elas, ~2,5 min no máximo) e só então cai no substituto, rotulado; qualquer outro erro cai na hora. A nova expiração (17:32 BRT) fica depois da `guard-1630`. A renovação parece vir a cada ~1 h, então uma rodada agendada pode cair num buraco: conferir nas próximas.
 - **Limiares do Pinecone**: um ponto real até agora (mesmo estado: 0,962, que passa do limiar de recall de 0,75; mesmas histórias: 1,0, que passa do limiar de duplicata de 0,85). Paráfrases e estados diferentes ainda não foram medidos, então a calibragem não terminou.
 - **Histórico do substituto (passos 2 a 4)** não foi migrado pro Pinecone: as rodadas antigas continuam no substituto do disco, e a memória real começa em 26/12 15:53 BRT.
 
