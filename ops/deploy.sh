@@ -48,7 +48,9 @@ echo "== 2. ship release $REV"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 git archive --format=tar.gz -o "$TMP/farol.tgz" HEAD
-"$FLY" sprites file push -s "$SPRITE" "$TMP/farol.tgz" "/tmp/farol-$REV.tgz"
+# Streamed over exec stdin so the file belongs to the sprite user
+# (`fly sprites file push` writes it as root, mode 0660, unreadable to the app).
+"$FLY" sprites exec -s "$SPRITE" --stdin --no-port-forward -- sh -c "cat > /tmp/farol-$REV.tgz" < "$TMP/farol.tgz"
 sx sh -c "set -e
 d=/home/sprite/farol-releases/$REV
 rm -rf \"\$d\"; mkdir -p \"\$d\"
