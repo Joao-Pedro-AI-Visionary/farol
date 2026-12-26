@@ -72,7 +72,7 @@ Zero `followupErrors` nas quatro. Cada rodada arquiva `brief.md`, `incident-repo
 
 - Release no ar: **`62bc2f4982df`** (deploy terminou às **16:32 BRT**; `0d2138a76480` às 16:06 foi o das rodadas acima, e o `62bc2f` só acrescenta a espera do OAuth do Box). URL privada: GET anônimo `/api/runs` → 401, POST anônimo `/break` → 302.
 - Automations recriadas pelo deploy com os mesmos horários: `guard-1630` (próxima **hoje 17:15 BRT**, a primeira agendada de verdade, agora com as pernas reais) e `guard-0730` (27/12 08:15).
-- Checkpoints: **`v8`** (19:06Z, release `0d2138a76480`, **ponto de recuperação atual**), `v7` e `v6` (criados pelo próprio Farol antes dos reparos SAMPLE).
+- Checkpoints: **`v9`** (19:3xZ, release `62bc2f4982df`, **ponto de recuperação atual**), `v8` (19:06Z, release `0d2138a76480`), `v7` e `v6` (criados pelo próprio Farol antes dos reparos SAMPLE).
 - Gasto: limite US$ 5,00; uso do mês US$ 0,03 estimado.
 
 ### Riscos e coisas a conferir
