@@ -36,6 +36,8 @@ export interface PageData {
   readonly lanes: readonly LaneData[];
   readonly breakForm: { readonly enabled: boolean; readonly cooldownLeftSec: number; readonly message: string | null } | null;
   readonly inProgress: boolean;
+  /** The public read-only view: a notice instead of the break-it-now form. */
+  readonly readOnly?: boolean;
   readonly fence: readonly string[];
   readonly pending: readonly string[];
 }
@@ -317,6 +319,7 @@ ${d.inProgress ? '<meta http-equiv="refresh" content="4">' : ''}
 <p>The lighthouse keeper of a daily AI-news video pipeline. After each collection (${esc(d.config.thresholds.collectionSlots.map(hhmm).join(' and '))}, ${esc(tz)}) a native Sprite automation wakes it; it reads the pipeline, diagnoses it with a decision table in code, repairs only a stalled scoring queue behind a checkpoint, verifies the repair or rolls it back, and escalates everything else. It never publishes anything.</p>
 <p class="muted">Page rendered ${esc(fmtTime(d.now.toISOString(), tz))}. LIVE and SAMPLE data are kept in separate lanes and never mixed.${d.inProgress ? ' A run is in progress; this page refreshes every 4 s.' : ''}</p>
 ${nowSection(d)}
+${d.readOnly ? '<section id="view"><p class="note">This is the public read-only view of the control room. It has no action routes: break-it-now and every other control live only in the private room behind Sprite sign-in. Everything below is the same data the private room shows.</p></section>' : ''}
 ${d.breakForm ? breakSection(d.breakForm) : ''}
 ${d.lanes.map((l) => lane(l, d.config, d.now, open)).join('')}
 <section id="fence"><h2>The fence</h2><ul>${d.fence.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></section>

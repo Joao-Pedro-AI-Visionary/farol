@@ -3,7 +3,7 @@
 // verification, visible in the control room. LIVE is never touched.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -114,6 +114,46 @@ describe('break it now (whole app)', () => {
       assert.equal(ro.app.stores.SAMPLE.listRuns(5).length, 0);
     } finally {
       await ro.close();
+    }
+  });
+
+  it('public read-only view: no action route exists, the simulator state is read and never written', async () => {
+    // The private room breaks the simulator once, so the state file holds a break event.
+    const dir = mkdtempSync(join(tmpdir(), 'farol-view-'));
+    const priv = await room({ FAROL_DATA_DIR: dir });
+    await post(priv.base, 'scoring');
+    await priv.close();
+    const statePath = join(dir, 'sample', 'sim-state.json');
+    const before = readFileSync(statePath, 'utf8');
+    const { ino, mtimeMs } = statSync(statePath);
+
+    const ro = await room({ FAROL_DATA_DIR: dir, FAROL_READONLY: 'on' });
+    try {
+      const page = await fetch(`${ro.base}/`);
+      assert.equal(page.status, 200);
+      const html = await page.text();
+      assert.match(html, /This is the public read-only view/);
+      assert.doesNotMatch(html, /<form/);
+      assert.doesNotMatch(html, /<button/);
+      assert.match(html, /break/i, 'the SAMPLE lane still shows the simulator events read from the state file');
+      for (const [method, path] of [['POST', '/break'], ['POST', '/'], ['PUT', '/api/runs'], ['DELETE', '/api/runs'], ['PATCH', '/break']] as const) {
+        const r = await fetch(`${ro.base}${path}`, { method, redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' }, body: 'mode=scoring' });
+        assert.equal(r.status, 404, `${method} ${path}`);
+        assert.deepEqual(await r.json(), { error: 'not found' });
+      }
+      const runs = await fetch(`${ro.base}/api/runs?source=sample`);
+      assert.equal(runs.status, 200);
+      assert.equal(((await runs.json()) as { runs: unknown[] }).runs.length, 1, 'the private run is visible');
+      assert.equal((await fetch(`${ro.base}/api/decision-table`)).status, 200);
+    } finally {
+      await ro.close();
+    }
+    try {
+      assert.equal(readFileSync(statePath, 'utf8'), before, 'the view never writes the simulator state');
+      const after = statSync(statePath);
+      assert.deepEqual([after.ino, after.mtimeMs], [ino, mtimeMs], 'not even an identical rewrite');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

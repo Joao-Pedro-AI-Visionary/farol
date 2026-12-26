@@ -2,7 +2,9 @@
 // and wakes Farol on it in the background. It can never touch LIVE: it only
 // calls the simulator and runSource('SAMPLE').
 
+import { existsSync, readFileSync } from 'node:fs';
 import type { Server } from 'node:http';
+import { join } from 'node:path';
 import type { App } from './app.ts';
 import { BREAK_MODES, type BreakMode } from './sim/world.ts';
 import { createControlRoom, type BreakOutcome } from './web/server.ts';
@@ -11,6 +13,23 @@ export interface ServeHandle {
   readonly server: Server;
   /** Resolves when the background SAMPLE run started by the last break finishes (tests and shutdown). */
   idle(): Promise<void>;
+}
+
+type SimEvent = { readonly at: string; readonly kind: string; readonly detail: string };
+
+/** The read-only view shows the private room's simulator events from its state file, read per request, never written. */
+function readSimEvents(path: string): readonly SimEvent[] {
+  if (!existsSync(path)) return [];
+  try {
+    const state = JSON.parse(readFileSync(path, 'utf8')) as { events?: unknown };
+    if (!Array.isArray(state.events)) return [];
+    return state.events
+      .filter((e): e is SimEvent => typeof e === 'object' && e !== null && typeof (e as SimEvent).at === 'string' && typeof (e as SimEvent).kind === 'string' && typeof (e as SimEvent).detail === 'string')
+      .slice(-6)
+      .reverse();
+  } catch {
+    return []; // a write in progress on the private side; the next request reads it
+  }
 }
 
 export function createAppServer(app: App): ServeHandle {
@@ -50,7 +69,8 @@ export function createAppServer(app: App): ServeHandle {
     pending: app.pending(),
     breakIt: app.config.readOnly ? null : breakIt,
     breakCooldownLeftSec: cooldownLeftSec,
-    simEvents: () => app.sim.world.state.events.slice(-6).reverse(),
+    readOnly: app.config.readOnly,
+    simEvents: app.config.readOnly ? () => readSimEvents(join(app.stores.SAMPLE.root, 'sim-state.json')) : () => app.sim.world.state.events.slice(-6).reverse(),
   });
   return { server, idle: () => running };
 }

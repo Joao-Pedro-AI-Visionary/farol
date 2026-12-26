@@ -1,5 +1,6 @@
-// Public control room. Read-only except POST /break, which can only touch the
-// SAMPLE simulator and is rate limited.
+// Control room. Read-only except POST /break, which can only touch the SAMPLE
+// simulator and is rate limited. With readOnly (FAROL_READONLY=on, the public
+// view) only GET routes exist: every other method answers 404 before routing.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -28,6 +29,8 @@ export interface ControlRoomDeps {
   /** Null disables the break-it-now control entirely. */
   readonly breakIt: ((mode: BreakMode) => Promise<BreakOutcome>) | null;
   readonly breakCooldownLeftSec: () => number;
+  /** The public view: no action route exists at all (any method but GET is a 404). */
+  readonly readOnly?: boolean;
   /** Recent simulator events (breaks, heals), newest first, shown in the SAMPLE lane. */
   readonly simEvents?: () => readonly { readonly at: string; readonly kind: string; readonly detail: string }[];
 }
@@ -86,6 +89,10 @@ export function createControlRoom(deps: ControlRoomDeps): Server {
     const method = req.method ?? 'GET';
     const path = u.pathname;
 
+    if (deps.readOnly && method !== 'GET') {
+      json(res, 404, { error: 'not found' });
+      return;
+    }
     if (method === 'GET' && path === '/healthz') {
       json(res, 200, { ok: true });
       return;
@@ -101,7 +108,8 @@ export function createControlRoom(deps: ControlRoomDeps): Server {
             { source: 'LIVE', title: 'Real Radar pipeline', description: `Real production data from ${deps.config.liveBaseUrl}. Read through public routes; admin access: ${deps.config.liveAdmin.mode}; writes ${deps.config.repair.liveWritesEnabled ? 'enabled' : 'disabled'}.`, runs: live },
             { source: 'SAMPLE', title: 'Simulator', description: 'Synthetic pipeline with the same API shape, for break-it-now demos and tests. Nothing here is real news.', runs: sample, events: deps.simEvents?.() ?? [] },
           ],
-          breakForm: deps.breakIt
+          readOnly: deps.readOnly === true,
+          breakForm: deps.breakIt && !deps.readOnly
             ? { enabled: !deps.config.repair.killSwitch, cooldownLeftSec: deps.breakCooldownLeftSec(), message: lastMessage }
             : null,
           inProgress: [...live, ...sample].some((r) => r.outcome === 'in_progress'),

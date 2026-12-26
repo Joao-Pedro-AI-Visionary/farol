@@ -81,7 +81,8 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
   const sim = createSim({
     clock,
     options: { slots: config.thresholds.collectionSlots, timezone: config.thresholds.timezone, historyDays: 8, retainDays: 10 },
-    statePath: opts.persistSim === false ? null : join(stores.SAMPLE.root, 'sim-state.json'),
+    // The public read-only view never writes the simulator state: it reads the private room's file per request instead.
+    statePath: opts.persistSim === false || config.readOnly ? null : join(stores.SAMPLE.root, 'sim-state.json'),
   });
   sim.save();
   const simServer = createServer((req, res) => {
@@ -190,7 +191,9 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
       ? `Archive: Box through the Sprites gateway, folder ${s4.box.rootFolderId}; a run whose probe gets no answer falls back to the labeled local stand-in and says so.`
       : 'Archive: the Box connection is not set up, so the brief, incident report and decision log of each run are archived to a labeled local stand-in (files on the Sprite disk) behind the same interface.',
     s4.voice ? `Audio brief: Deepgram ${s4.voice.model} through the Sprites gateway, a ${s4.voice.maxWords}-word budget (about ${Math.round(s4.voice.maxWords / 1.65)} s at the measured 1.65 words per second).` : 'Audio brief: the Deepgram connection is not set up.',
-    'Public read-only view for judges: this control room is private behind Sprite sign-in, because it can trigger break-it-now.',
+    config.readOnly
+      ? 'Break-it-now from this page: it lives only in the private control room behind Sprite sign-in. The live repair is shown in the demo video and in the SAMPLE runs below, each with its full decision log.'
+      : 'Public read-only view for judges: this control room is private behind Sprite sign-in, because it can trigger break-it-now. The public view is a separate service with FAROL_READONLY=on.',
   ];
 
   const base = { config, log, clock, stores, sim, wiring, fence, pending };
