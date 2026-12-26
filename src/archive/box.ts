@@ -50,7 +50,23 @@ export function multipart(attributes: Obj, file: ArchiveFile): { data: Uint8Arra
   return { data: new Uint8Array(data), contentType: `multipart/form-data; boundary=${boundary}` };
 }
 
-export function createBoxArchive(o: { apiRoot: string; uploadRoot?: string; rootFolderId: string; http: HttpClient }): DocumentArchive {
+/**
+ * While the gateway refreshes the Box OAuth token it answers 500 {"error":"gateway error: :oauth_unreachable"};
+ * measured 2026-12-26: token expired 19:27:44Z, calls failed until the refresh at 19:30:47Z. The probe waits
+ * that out (bounded), so a run does not fall back to the stand-in for a refresh gap.
+ */
+export const OAUTH_REFRESH_WAIT = { attempts: 6, delayMs: 30_000 } as const;
+const isOauthRefreshGap = (res: HttpResponse): boolean => res.status === 500 && JSON.stringify(res.json ?? '').includes('oauth_unreachable');
+
+export function createBoxArchive(o: {
+  apiRoot: string;
+  uploadRoot?: string;
+  rootFolderId: string;
+  http: HttpClient;
+  /** Tests pass a fake; defaults to a real timer. */
+  sleep?: (ms: number) => Promise<void>;
+}): DocumentArchive {
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const api = gatewayUrl(o.apiRoot, 'Box API URL');
   const upload = gatewayUrl(o.uploadRoot ?? o.apiRoot, 'Box upload URL');
   if (!/^\d{1,20}$/.test(o.rootFolderId)) throw new ArchiveError('Box root folder id must be numeric');
@@ -96,9 +112,15 @@ export function createBoxArchive(o: { apiRoot: string; uploadRoot?: string; root
     backend: 'box',
     description: `Box through the Sprites gateway, under folder ${o.rootFolderId}`,
     async probe() {
-      requests++;
-      const res = await o.http.request('GET', `${api}/folders/${o.rootFolderId}?fields=id`, { retries: 0, timeoutMs: 15_000 });
-      if (res.status !== 200) throw new ArchiveError(`Box probe: ${describeStatus(res)}`);
+      for (let attempt = 1; ; attempt++) {
+        requests++;
+        const res = await o.http.request('GET', `${api}/folders/${o.rootFolderId}?fields=id`, { retries: 0, timeoutMs: 15_000 });
+        if (res.status === 200) return;
+        if (!isOauthRefreshGap(res) || attempt >= OAUTH_REFRESH_WAIT.attempts) {
+          throw new ArchiveError(`Box probe: ${describeStatus(res)}${attempt > 1 ? ` (after ${attempt} attempts)` : ''}`);
+        }
+        await sleep(OAUTH_REFRESH_WAIT.delayMs);
+      }
     },
     get requests() {
       return requests;

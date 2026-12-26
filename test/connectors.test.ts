@@ -309,3 +309,30 @@ describe('connector probes (one cheap call per run that decides connector or sta
     }
   });
 });
+
+describe('Box probe waits out the gateway OAuth refresh gap', () => {
+  it('retries a 500 oauth_unreachable (bounded), but not any other error', async () => {
+    let gapLeft = 2;
+    const s = await stub(() => (r) => {
+      if (r.path.startsWith('/gap/')) return gapLeft-- > 0 ? { status: 500, body: { error: 'gateway error: :oauth_unreachable' } } : { status: 200, body: { id: '0' } };
+      if (r.path.startsWith('/always/')) return { status: 500, body: { error: 'gateway error: :oauth_unreachable' } };
+      return { status: 500, body: { error: 'boom' } };
+    });
+    const waits: number[] = [];
+    const sleep = async (ms: number): Promise<void> => {
+      waits.push(ms);
+    };
+    try {
+      await createBoxArchive({ apiRoot: `${s.base}/gap/2.0`, rootFolderId: '0', http, sleep }).probe();
+      assert.deepEqual(waits, [30_000, 30_000]);
+      waits.length = 0;
+      await assert.rejects(createBoxArchive({ apiRoot: `${s.base}/always/2.0`, rootFolderId: '0', http, sleep }).probe(), /oauth_unreachable.*after 6 attempts/);
+      assert.equal(waits.length, 5);
+      waits.length = 0;
+      await assert.rejects(createBoxArchive({ apiRoot: `${s.base}/other/2.0`, rootFolderId: '0', http, sleep }).probe(), /boom/);
+      assert.equal(waits.length, 0);
+    } finally {
+      await s.close();
+    }
+  });
+});
