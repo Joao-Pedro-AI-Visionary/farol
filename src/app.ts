@@ -139,7 +139,7 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
       ...(b.memoryFallback ? { memoryFallback: b.memoryFallback } : {}),
       ...(b.archiveFallback ? { archiveFallback: b.archiveFallback } : {}),
       voice,
-      voiceMaxWords: s4.voice?.maxWords ?? 90,
+      voiceMaxWords: s4.voice?.maxWords ?? 100,
       notConfigured: {
         memory: 'Pinecone connection not configured (FAROL_PINECONE_GATEWAY_URL unset)',
         archive: 'Box connection not configured (FAROL_BOX_GATEWAY_URL unset)',
@@ -189,7 +189,7 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
     s4.box
       ? `Archive: Box through the Sprites gateway, folder ${s4.box.rootFolderId}; a run whose probe gets no answer falls back to the labeled local stand-in and says so.`
       : 'Archive: the Box connection is not set up, so the brief, incident report and decision log of each run are archived to a labeled local stand-in (files on the Sprite disk) behind the same interface.',
-    s4.voice ? `Audio brief: Deepgram ${s4.voice.model} through the Sprites gateway, a ${s4.voice.maxWords}-word budget (about ${Math.round(s4.voice.maxWords / 1.5)} s at the measured 1.5 words per second).` : 'Audio brief: the Deepgram connection is not set up.',
+    s4.voice ? `Audio brief: Deepgram ${s4.voice.model} through the Sprites gateway, a ${s4.voice.maxWords}-word budget (about ${Math.round(s4.voice.maxWords / 1.65)} s at the measured 1.65 words per second).` : 'Audio brief: the Deepgram connection is not set up.',
     'Public read-only view for judges: this control room is private behind Sprite sign-in, because it can trigger break-it-now.',
   ];
 

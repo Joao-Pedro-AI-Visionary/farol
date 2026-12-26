@@ -5,8 +5,8 @@
 //
 // The script is built by code from the brief (no model writes or picks it):
 // a fixed opening with the run's outcome, then stories in brief order until the
-// word budget is spent (default 90 words: flux-haley-en measured 134 words in
-// 89.2 s on 2026-12-26, 1.5 words/s, so 90 words is about 60 s).
+// word budget is spent (default 100 words: flux-haley-en measured about 1.65
+// words/s on 2026-12-26, 87 words = 53.5 s, so 100 words is about 60 s).
 //
 // Voice choice (checked 2026-12-26): the brief's stories are English, and
 // Deepgram's Aura-2 has no Portuguese voice (seven languages: en, es, de, fr,

@@ -169,7 +169,7 @@ export function createFollowups(d: FollowupDeps): Followups {
   async function speak(run: MorningRun): Promise<AudioBrief | null> {
     pendingAudio = null;
     if (!d.voice) return null;
-    const script = briefScript(run, d.voiceMaxWords ?? 90);
+    const script = briefScript(run, d.voiceMaxWords ?? 100);
     if (!script) return null;
     const audio = await d.voice.speak(script.text);
     const file = 'brief-audio.wav';

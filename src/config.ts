@@ -92,7 +92,7 @@ export interface VoiceConfig {
   readonly gatewayUrl: string;
   /** TTS model, e.g. flux-haley-en (POST /v2/speak) or aura-2-thalia-en (POST /v1/speak). */
   readonly model: string;
-  /** Spoken-word budget of the audio brief. Measured on flux-haley-en: 134 words = 89.2 s (1.5 words/s), so 90 words is about 60 s. */
+  /** Spoken-word budget of the audio brief. Measured on flux-haley-en (2026-12-26, LIVE and SAMPLE runs): 87 words = 53.5 s, 83 words = 49.6 s, about 1.65 words/s, so 100 words is about 60 s. */
   readonly maxWords: number;
 }
 
@@ -194,7 +194,7 @@ function stepFour(env: Env): StepFourConfig {
         : null,
     box: boxGateway ? { apiRoot: `${boxGateway}/2.0`, uploadRoot: boxUpload ?? `${boxGateway}/upload`, rootFolderId: folderId } : null,
     voice: dgGateway
-      ? { gatewayUrl: dgGateway, model: env['FAROL_TTS_MODEL']?.trim() || 'flux-haley-en', maxWords: num(env, 'FAROL_TTS_MAX_WORDS', 90, 20, 400) }
+      ? { gatewayUrl: dgGateway, model: env['FAROL_TTS_MODEL']?.trim() || 'flux-haley-en', maxWords: num(env, 'FAROL_TTS_MAX_WORDS', 100, 20, 400) }
       : null,
     followup: {
       briefSize: num(env, 'FAROL_BRIEF_SIZE', 5, 1, 20),

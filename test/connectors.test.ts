@@ -267,7 +267,7 @@ describe('local stand-ins and configuration', () => {
     assert.equal(c.stepFour.pinecone?.dimension, 1024);
     assert.equal(c.stepFour.pinecone?.indexUrl, 'http://sprite.internal/v1/gateway/pinecone/c1/indexes/farol');
     assert.deepEqual(c.stepFour.box, { apiRoot: 'http://sprite.internal/v1/gateway/box/c2/2.0', uploadRoot: 'http://sprite.internal/v1/gateway/box/c2/upload', rootFolderId: '123' });
-    assert.deepEqual(c.stepFour.voice, { gatewayUrl: 'http://sprite.internal/v1/gateway/deepgram/c3', model: 'flux-haley-en', maxWords: 90 });
+    assert.deepEqual(c.stepFour.voice, { gatewayUrl: 'http://sprite.internal/v1/gateway/deepgram/c3', model: 'flux-haley-en', maxWords: 100 });
     const o = loadConfig({ FAROL_PINECONE_GATEWAY_URL: 'http://sprite.internal/v1/gateway/pinecone/c1', FAROL_PINECONE_INDEX_URL: 'http://localhost:9/idx' });
     assert.equal(o.stepFour.pinecone?.indexUrl, 'http://localhost:9/idx');
     assert.throws(() => loadConfig({ FAROL_BOX_FOLDER_ID: '../1' }), /numeric/);
