@@ -1,6 +1,96 @@
 # STATUS — Farol (Hack-mas Fly.io)
 
-Atualizado: 2026-12-26 (sáb), ~15:10 BRT, fim do passe 3. Tudo abaixo marcado "provado" foi conferido neste passe, no Sprite ou com os testes. O que não foi provado está escrito como pendente.
+Atualizado: 2026-12-26 (sáb), ~16:10 BRT, fim do passe 5 (pernas reais dos conectores). Tudo marcado "provado" foi conferido neste passe, no Sprite ou com os testes. O que não foi provado está escrito como pendente.
+
+## Passe 5: pernas reais dos conectores (26/12, 15:40 a 16:10 BRT)
+
+**Resumo.** Os quatro conectores estão em uso de verdade a partir do Sprite: memória no **Pinecone**, arquivo no **Box**, brief em áudio no **Deepgram** e leitura da fila pela **API admin do Horizon via Custom API**. Os substitutos locais ficaram só como fallback explícito, e cada rodada registra e mostra o caminho que tomou. Release no ar: **`0d2138a76480`**, deploy terminado às **16:06 BRT**, antes da `guard-1630` das 17:15.
+
+### Conexões (fatos de `fly sprites connectors list`/`find --json`, 26/12 ~15:45 BRT)
+
+| Conector | Id da conexão | Upstream | Uso no Farol |
+|---|---|---|---|
+| Custom API "Horizon Admin" | `VDM4xn3_uL92fET5ffwBXw` | `horizon-api-bzpg.onrender.com`, header `Bearer` | `HORIZON_ADMIN_GATEWAY_URL`: fila por `GET /api/pipeline/pending-scores` (e `POST /api/items/{id}/score` no reparo) |
+| Pinecone | `G09uCYQxh8iX7urCGmON6A` | `api.pinecone.io` | memória: `/embed` + índice `farol` |
+| Box (OAuth, `root_readwrite`) | `vaGTSp9fPVsE3Fk_U-d9eA` | `api.box.com` | arquivo: `Farol/<LIVE\|SAMPLE>/<dia>/<run-id>/` |
+| Deepgram | `JEO6rpj1kLtA26hIXhgViw` | `api.deepgram.com` | brief em áudio, `POST /v2/speak` |
+
+As URLs do gateway estão em `/home/sprite/farol.env` (backup do anterior ao lado, `farol.env.bak-*`). **Nenhum segredo** no env, no código, nos logs ou nos commits: o gateway anexa as credenciais fora do Sprite, e o `sprite-install.sh` continua recusando qualquer `*TOKEN*`/`*API_KEY*`/`*SECRET*` no env.
+
+### Os dois pontos de roteamento (resolvidos, com evidência, sondados de dentro do Sprite)
+
+1. **Host do índice do Pinecone**: o gateway roteia o plano de dados **pelo nome do índice**, `<gateway>/indexes/<nome>/...`. Prova: o `usage_snippet` do conector mostra `/indexes/your-index/vectors/fetch`, e de dentro do Sprite `POST <gateway>/indexes/farol/describe_index_stats` → 200 `{"dimension":1024,...}`, depois upsert, query e fetch reais (abaixo). A inferência (`POST <gateway>/embed`, `llama-text-embed-v2`) → 200 com 1024 valores. A config agora deriva `FAROL_PINECONE_INDEX_URL` = `<gateway>/indexes/<FAROL_PINECONE_INDEX>` (ainda dá pra sobrescrever).
+2. **Host de upload do Box**: o gateway serve os uploads em **`<gateway>/upload/files/content`** (o `usage_snippet` do conector diz isso, e foi provado: 5 uploads por rodada → 201 com ids de arquivo). A config agora usa `<gateway>/upload` como padrão.
+
+**Índice criado neste passe**: `farol` (denso, 1024 dimensões, cosseno, serverless aws us-east-1, tag `project=farol`), via `POST <gateway>/indexes` → 201. **Atenção, Jp:** o projeto Pinecone ligado ao conector já tinha **outro índice, `chefe-jp`** (512 dimensões, `text-embedding-3-small`). O Farol **não leu nem escreveu nada nele**; só listou os índices (`GET /indexes`). Confirme que esse projeto Pinecone é da sua conta pessoal (regra pessoal × trabalho). Se for do trabalho, o certo é criar uma chave num projeto pessoal, trocar a conexão no painel e apagar o índice `farol` de lá.
+
+**Fora do escopo do gateway Deepgram**: `GET /v1/models` → 403 `{"error":"endpoint is not supported by the Deepgram connector"}`. `POST /v1/speak` (Aura-2) e `POST /v2/speak` (Flux) → 200.
+
+### Caminho por rodada: conector ou substituto, sem esconder
+
+- Cada rodada começa com **uma sonda por perna** (`probe()`): Pinecone `POST /indexes/farol/describe_index_stats` (confere também a dimensão 1024), Box `GET /2.0/folders/<raiz>?fields=id`. Respondeu → conector. Não respondeu → **essa rodada** vai pro substituto local rotulado, com o motivo (`fallback, Pinecone gateway did not answer the probe: ...`). A rodada seguinte sonda de novo. Sem mistura no meio da rodada (os vetores do Pinecone e do substituto não são comparáveis).
+- O resultado fica em `run.connectors` (perna, serviço, `connector`/`standin`/`off`, backend, motivo, ms da sonda), numa entrada `connectors` do log de decisão, e na sala de controle em **"Connector paths this run"**, em cada rodada. Rodadas antigas dizem "Connector paths: not recorded (run from before build step 5)".
+- A lista de pendências da sala de controle agora sai da config de verdade (admin via gateway, escrita LIVE desligada, sem pontuador LLM, Pinecone, Box, Deepgram).
+
+### Rodadas LIVE e SAMPLE reais deste passe (de dentro do Sprite)
+
+| Rodada | Resultado | Memória | Arquivo (Box) | Áudio |
+|---|---|---|---|---|
+| `live-20261226T185358Z-02d7` (15:53 BRT, manual) | `saudavel` R3, `healthy`, fila lida por **admin via gateway** (0 pendentes), 7 req. ao Horizon, 19 aos conectores, 146 s | Pinecone (sonda 20,2 s: 1º `describe_index_stats` → **502**, o retry passou) | pasta `451454511648`, 5 arquivos | 89,2 s, 134 palavras (budget 150, antes da calibragem) |
+| `live-20261226T185813Z-dccf` (15:58, manual) | `healthy` R3, 107 s | Pinecone (sonda 157 ms). **Dedupe lido de volta**: as 5 histórias da rodada anterior puladas, `where: memory`, similaridade 1; brief com 5 histórias novas de 31 | 5 arquivos | 53,5 s, 87 palavras (budget 90) |
+| `sample-20261226T190015Z-9178` (16:00, quebre agora `scoring`) | **`repaired`** R5: checkpoint do Sprite **`v6`** + snapshot do `state/`, 14 itens pontuados no simulador, verificado | Pinecone (sonda 20,2 s, mesmo 502 no 1º acesso); recall 0 (1º incidente SAMPLE no índice) | 5 arquivos | 49,6 s, 83 palavras |
+| `sample-20261226T190256Z-2f56` (16:02, quebre agora `scoring`) | **`repaired`** R5, checkpoint **`v7`** | **Recall semântico real**: achou o incidente anterior com similaridade **0,962** (limiar 0,75), 1 recorrência em 7 dias (recorrente só a partir de 2) | 5 arquivos | sim |
+
+Zero `followupErrors` nas quatro. Cada rodada arquiva `brief.md`, `incident-report.md`, `decision-log.jsonl`, `run.json` e `brief-audio.wav`.
+
+**Leitura de volta, direto pelo gateway (fora do Farol):**
+- Pinecone `describe_index_stats` → `farol-live-stories: 5 vetores` (depois da 1ª rodada); `vectors/fetch?ids=story-2351` → 1024 valores + metadados (`item_id 2351`, `run_id live-20261226T185358Z-02d7`, título, nota 8, url).
+- Box `GET /2.0/folders/451454511648/items` → `brief-audio.wav 4281644`, `brief.md 1958`, `decision-log.jsonl 3426`, `incident-report.md 1429`, `run.json 7673`; `GET /2.0/files/2681154906146/content` devolveu o `brief.md` ("# Farol brief, 2026-12-26 ... LIVE data ...").
+- Sala de controle (de dentro do Sprite, `127.0.0.1:8080`): 4 rodadas com a tabela de caminhos (Pinecone, Box e Deepgram `connector`), player de áudio por rodada, e `GET /api/runs/live-20261226T185813Z-dccf/audio` → 200 `audio/wav` 2.569.004 B.
+
+### Brief em áudio (Deepgram)
+
+- `src/voice/voice.ts`: **o roteiro é montado por código** a partir do brief confiante (abertura com o resultado da rodada, histórias na ordem do brief, a melhor primeiro, até o orçamento de palavras; sem URL, sem marcação, sem emoji). Sem brief confiante não há áudio. Falha do Deepgram vira `followupErrors` e não muda nada no diagnóstico nem no reparo.
+- **Voz: `flux-haley-en`** (Flux TTS, `POST /v2/speak`). O brief é em inglês (as histórias do Radar são em inglês, e os jurados também leem inglês). O Aura-2 não tem português (7 línguas: en, es, de, fr, nl, it, ja; https://developers.deepgram.com/docs/tts-models-languages-overview), e a própria Deepgram recomenda o Flux. Não testei voz PT-BR no Flux; com conteúdo em inglês, uma voz em inglês é a escolha certa.
+- Saída WAV 16 bits mono 24 kHz: a duração é **exata** pelo tamanho (o cabeçalho de streaming vem com tamanhos de placeholder, e o Farol reescreve os reais). Orçamento calibrado com medidas reais: 1,65 palavra/s → **100 palavras ≈ 61 s** (no ar desde `0d2138a76480`; as rodadas acima ainda usaram 150 e 90).
+- O áudio fica em `/home/sprite/farol-data/<fonte>/audio/<run-id>.wav`, é servido em `GET /api/runs/<id>/audio` (CSP ganhou `media-src 'self'`) e vai pro Box junto com a rodada.
+
+### Reparo real: o que foi feito e o que não foi (de propósito)
+
+- **Admin via gateway provado em leitura**: `GET <gateway custom_api>/api/pipeline/pending-scores?limit=5` → 200 `{"items":[]}`, e as duas rodadas LIVE leram a fila por `admin` (antes era `public-scan`), 0 pendentes.
+- **Fila LIVE não estava travada** (R3 nas duas rodadas). Então **nenhum dry run de reparo LIVE rodou e nada foi escrito no Horizon**, como manda a regra: sem reparo forçado em produção. `FAROL_LIVE_WRITES=off` continua.
+- **Reparo ponta a ponta com as pernas reais: no SAMPLE** (duas vezes, `v6` e `v7`, acima).
+- **Pendente pra uma trava LIVE de verdade**: não há conector de LLM (OpenRouter) ligado, então uma trava LIVE hoje **escala** em vez de pontuar (o LIVE nunca usa o pontuador heurístico do simulador). Ordem quando houver trava real: dry run (writes off) → com o Jp olhando, `FAROL_LIVE_WRITES=on`.
+
+### Suíte
+
+- Local: **119 testes, 119 passam** (`npm run check`, typecheck + testes).
+- No Sprite (deploy `0d2138a76480`): **119 testes, 118 passam, 0 falham, 1 pulado de propósito** (o teste do prompt byte a byte lê o fonte Go do horizon-go, que só existe nesta máquina).
+- Novos: `test/voice.test.ts` (roteiro dentro do orçamento e a melhor primeiro; cliente Deepgram contra stub: `/v2/speak` pro Flux e `/v1/speak` pro Aura, sem `Authorization`, WAV reescrito e duração exata, 403/JSON/formato errado falham alto, host fora do gateway recusado); `test/connectors.test.ts` (sondas do Pinecone e do Box, dimensão errada recusada, upload binário byte a byte, rotas derivadas na config); `test/followup.integration.test.ts` (sonda falha → substituto rotulado com o motivo, no log e na rodada, e a rodada seguinte volta ao conector; áudio arquivado e guardado; sem brief confiante não há áudio; falha do Deepgram só vira erro de follow-up); `test/web.test.ts` (tabela de caminhos, player e rota do áudio, 404 sem áudio).
+
+### Plataforma depois deste passe
+
+- Release no ar: **`0d2138a76480`** (deploy terminou às **16:06 BRT**). URL privada: GET anônimo `/api/runs` → 401, POST anônimo `/break` → 302.
+- Automations recriadas pelo deploy com os mesmos horários: `guard-1630` (próxima **hoje 17:15 BRT**, a primeira agendada de verdade, agora com as pernas reais) e `guard-0730` (27/12 08:15).
+- Checkpoints: **`v8`** (19:06Z, release `0d2138a76480`, **ponto de recuperação atual**), `v7` e `v6` (criados pelo próprio Farol antes dos reparos SAMPLE).
+- Gasto: limite US$ 5,00; uso do mês US$ 0,03 estimado.
+
+### Riscos e coisas a conferir
+
+- **Primeiro acesso ao Pinecone depois de ocioso → 502** (duas vezes em 4 rodadas, as duas resolvidas no retry, com 20 s de atraso). Se os dois falharem, a rodada cai no substituto, rotulada. Conferir na `guard-1630`.
+- **Token OAuth do Box**: o `find --json` mostrava `token_expires_at 2026-12-26T19:27:44Z` (16:27 BRT). Espero que o gateway renove sozinho, mas ainda não vi isso acontecer. Se não renovar, a sonda do Box falha e a rodada arquiva no substituto, rotulada; aí é reconectar o Box no painel.
+- **Limiares do Pinecone**: um ponto real até agora (mesmo estado: 0,962, que passa do limiar de recall de 0,75; mesmas histórias: 1,0, que passa do limiar de duplicata de 0,85). Paráfrases e estados diferentes ainda não foram medidos, então a calibragem não terminou.
+- **Histórico do substituto (passos 2 a 4)** não foi migrado pro Pinecone: as rodadas antigas continuam no substituto do disco, e a memória real começa em 26/12 15:53 BRT.
+
+### Próximo passo
+
+1. Conferir a `guard-1630` (17:15): `trigger: automation`, deadline 17:45, os três `connector`, áudio, pasta no Box.
+2. README como interface do jurado (URL, "por que é agente e não cron", tabela conector → função → prova com os ids acima, limites honestos), visão pública só-leitura, ensaio da demo.
+3. Conector de LLM (OpenRouter) pra o reparo LIVE poder pontuar; calibrar os limiares do Pinecone.
+
+---
+
+# Estado anterior (passe 3, 15:10 BRT), mantido como histórico
 
 ## Plataforma (fatos conferidos com `flyctl` em 26/12 ~15:00 BRT)
 
