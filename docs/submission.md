@@ -1,6 +1,6 @@
 # Hack-mas submission form (ready to paste, not sent)
 
-Status: **not sent.** The owner sends the form himself, once, after the repository is public and the social post is up (one entry per person).
+Status: **not sent.** Repository is public and the social post is up (both done 2026-12-26). The owner sends the form himself, once (one entry per person).
 
 - Form: "Hackmas: submit your agent", https://docs.google.com/forms/d/e/1FAIpQLSfyfa0GMCBakU0rt54H54aFKYaVroS7R0yL96fNtbItREuRxg/viewform (linked from https://fly.io/hackmas/, read on 2026-12-26).
 - Deadline, from the form: "Submissions are due by 11:59 PM Pacific on January 1" (04:59 BRT on 2 January 2027). Internal target: 31 December.
@@ -56,7 +56,7 @@ Before sending, all three must be true:
 
 **9. Link to your post on X, Bluesky, LinkedIn, or Reddit (the one where you tagged @flydotio) \***
 
-    [owner: paste the link of the published post]
+    https://x.com/devjp991/status/2136914957619093944
 
 **10. Is there anything else you'd like the judges to know?**
 
