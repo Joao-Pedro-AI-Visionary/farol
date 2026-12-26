@@ -1,0 +1,4 @@
+[0:v]trim=0:27.33,setpts=PTS-STARTPTS,fps=30[a];
+[0:v]trim=27.33:99.15,setpts=(PTS-STARTPTS)/6,fps=30,drawbox=x=0:y=ih-56:w=iw:h=56:color=0x1b1b1b@0.85:t=fill,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='Real run in progress on the Sprite, shown at 6x speed (72 s of real time)':fontcolor=white:fontsize=24:x=(w-text_w)/2:y=h-40[b];
+[0:v]trim=start=99.15,setpts=PTS-STARTPTS,fps=30[c];
+[a][b][c]concat=n=3:v=1:a=0,format=yuv420p[v]
