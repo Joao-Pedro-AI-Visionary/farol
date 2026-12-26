@@ -221,6 +221,10 @@ export interface MorningRun {
   readonly selfGrade: SelfGrade | null;
   /** Where the brief, the incident report and the decision log were archived. */
   readonly archive: ArchiveRecord | null;
+  /** Which path each connector leg took on this run: the real connector, the labeled stand-in, or off. Absent before build step 5. */
+  readonly connectors?: readonly ConnectorLeg[];
+  /** The brief read aloud (Deepgram through the gateway); null when there was no confident brief or no voice. Absent before build step 5. */
+  readonly audio?: AudioBrief | null;
   /** Memory, brief, grade and archive problems; they never change the diagnosis or the repair outcome. */
   readonly followupErrors: readonly string[];
   /** Free-form note, e.g. which simulated fault a break-it-now run started from. */
@@ -308,4 +312,28 @@ export interface ArchiveRecord {
   readonly folder: string;
   readonly path: string;
   readonly files: readonly ArchivedFile[];
+}
+
+export interface ConnectorLeg {
+  readonly leg: 'memory' | 'archive' | 'voice';
+  readonly service: 'Pinecone' | 'Box' | 'Deepgram';
+  /** connector = the partner service through the Sprites gateway; standin = the labeled local stand-in; off = not used. */
+  readonly path: 'connector' | 'standin' | 'off';
+  readonly backend: string;
+  /** Why the leg is not on its connector (not configured, or the gateway did not answer the probe); null on the connector. */
+  readonly reason: string | null;
+  readonly probeMs: number | null;
+}
+
+export interface AudioBrief {
+  readonly service: 'deepgram';
+  readonly model: string;
+  /** File name in the run's archive folder and in the local audio store. */
+  readonly file: string;
+  readonly bytes: number;
+  /** Exact, from the WAV byte count. */
+  readonly seconds: number;
+  readonly words: number;
+  readonly stories: number;
+  readonly script: string;
 }

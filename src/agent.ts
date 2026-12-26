@@ -148,6 +148,20 @@ export async function runMorning(deps: AgentDeps): Promise<MorningRun> {
       return null;
     }
   };
+  if (fu) {
+    const legs = await follow('memory', 'connectors', () => fu.prepare());
+    if (legs) {
+      save({ connectors: legs });
+      appendLog({
+        at: clock.now().toISOString(),
+        kind: 'memory',
+        name: 'connectors',
+        outcome: legs.every((l) => l.path === 'connector') ? 'ok' : 'partial',
+        summary: legs.map((l) => `${l.service}: ${l.path === 'connector' ? 'connector' : l.path === 'standin' ? `local stand-in (${l.reason ?? ''})` : `off (${l.reason ?? ''})`}`).join('; '),
+        evidence: Object.fromEntries(legs.flatMap((l) => [[`${l.leg}.path`, l.path], [`${l.leg}.probe_ms`, l.probeMs]])),
+      });
+    }
+  }
   try {
     const observation = await observe({ ...deps.observe, source: deps.source, log, clock, http: deps.http, thresholds: th });
     save({ observation });
@@ -250,6 +264,21 @@ export async function runMorning(deps: AgentDeps): Promise<MorningRun> {
           outcome: 'ok',
           summary: `Stored ${stored.incident ? 'the incident' : 'no incident'}, ${stored.stories} briefed stories${run.selfGrade ? `, grade ${stored.gradeStored ? 'attached to the graded incident' : 'kept on this run (the graded call was not an incident)'}` : ''}.`,
           evidence: { backend: fu.memoryBackend, incident: stored.incident, stories: stored.stories, grade_stored: stored.gradeStored },
+        });
+      }
+    }
+
+    if (fu) {
+      const audio = await follow('brief', 'audio brief', () => fu.speak(run));
+      save({ audio: audio ?? null });
+      if (audio) {
+        appendLog({
+          at: clock.now().toISOString(),
+          kind: 'brief',
+          name: 'audio brief',
+          outcome: 'ok',
+          summary: `Read the brief aloud: ${audio.seconds} s, ${audio.words} words, ${audio.stories} stories (${audio.service} ${audio.model}).`,
+          evidence: { model: audio.model, seconds: audio.seconds, bytes: audio.bytes, words: audio.words, stories: audio.stories },
         });
       }
     }

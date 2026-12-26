@@ -18,12 +18,16 @@
 // Nothing here can change a diagnosis or a repair outcome; failures are
 // recorded as follow-up errors on the run.
 
-import type { DocumentArchive } from './archive/archive.ts';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { ArchiveFile, DocumentArchive } from './archive/archive.ts';
 import type { Thresholds } from './config.ts';
 import type {
   ArchiveRecord,
+  AudioBrief,
   Brief,
   BriefStory,
+  ConnectorLeg,
   DataSource,
   Diagnosis,
   EvidenceValue,
@@ -43,6 +47,7 @@ import { cleanMetadata, cosine, type VectorMemory } from './memory/memory.ts';
 import { briefMarkdown, incidentReportMarkdown } from './report.ts';
 import type { DecisionLogEntry, RunStore } from './store.ts';
 import { HOUR_MS, MINUTE_MS } from './time.ts';
+import { briefScript, type VoiceBackend } from './voice/voice.ts';
 
 export interface FollowupConfig {
   /** Stories in a brief. */
@@ -64,6 +69,17 @@ export interface FollowupDeps {
   readonly source: DataSource;
   readonly memory: VectorMemory;
   readonly archive: DocumentArchive;
+  /**
+   * The labeled stand-ins used for one run when the connector's gateway does not answer the
+   * run's probe. Explicit: the run records which path it took and why (MorningRun.connectors).
+   */
+  readonly memoryFallback?: VectorMemory;
+  readonly archiveFallback?: DocumentArchive;
+  /** Deepgram through the gateway; null = no audio brief. */
+  readonly voice?: VoiceBackend | null;
+  readonly voiceMaxWords?: number;
+  /** Why a leg runs on its stand-in or is off when no connector is configured. */
+  readonly notConfigured?: Partial<Record<ConnectorLeg['leg'], string>>;
   readonly reader: HorizonReader;
   readonly store: RunStore;
   readonly thresholds: Thresholds;
@@ -90,6 +106,12 @@ const storyText = (it: { title: string; summary: string; source_name?: string })
 export interface Followups {
   readonly memoryBackend: VectorMemory['backend'];
   readonly archiveBackend: DocumentArchive['backend'];
+  /** Probes each configured connector once and picks this run's path per leg (connector, or the stand-in with the reason). */
+  prepare(): Promise<ConnectorLeg[]>;
+  /** Reads the confident brief aloud and keeps the audio for the archive; null when there is nothing to read or no voice. */
+  speak(run: MorningRun): Promise<AudioBrief | null>;
+  /** Local path of a run's audio brief (served by the control room); throws on a malformed run id. */
+  audioPath(runId: string): string;
   recall(runId: string, dx: Diagnosis, now: Date): Promise<Recall | null>;
   brief(run: MorningRun, outcome: RunOutcome, now: Date): Promise<Brief>;
   selfGrade(run: MorningRun, now: Date): Promise<SelfGrade | null>;
@@ -101,7 +123,66 @@ export interface Followups {
 
 export function createFollowups(d: FollowupDeps): Followups {
   const ns = namespaces(d.source);
-  const { memory, config: cfg, thresholds: th } = d;
+  const { config: cfg, thresholds: th } = d;
+  let memory: VectorMemory = d.memory;
+  let archiveTo: DocumentArchive = d.archive;
+  const audioDir = join(d.store.root, 'audio');
+  /** The audio of the current run, attached to its archive folder. */
+  let pendingAudio: { runId: string; file: ArchiveFile } | null = null;
+
+  async function prepare(): Promise<ConnectorLeg[]> {
+    memory = d.memory;
+    archiveTo = d.archive;
+    const legs: ConnectorLeg[] = [];
+    const probe = async <T extends { backend: string; description: string; probe(): Promise<void> }>(
+      leg: ConnectorLeg['leg'],
+      service: ConnectorLeg['service'],
+      primary: T,
+      fallback: T | undefined,
+    ): Promise<T> => {
+      if (primary.backend === 'local-standin') {
+        legs.push({ leg, service, path: 'standin', backend: primary.description, reason: d.notConfigured?.[leg] ?? `${service} connection not configured`, probeMs: null });
+        return primary;
+      }
+      const t0 = Date.now();
+      try {
+        await primary.probe();
+        legs.push({ leg, service, path: 'connector', backend: primary.description, reason: null, probeMs: Date.now() - t0 });
+        return primary;
+      } catch (err) {
+        const why = `${service} gateway did not answer the probe: ${err instanceof Error ? err.message : String(err)}`;
+        if (!fallback) throw new Error(why);
+        legs.push({ leg, service, path: 'standin', backend: fallback.description, reason: `fallback, ${why}`, probeMs: Date.now() - t0 });
+        return fallback;
+      }
+    };
+    memory = await probe('memory', 'Pinecone', d.memory, d.memoryFallback);
+    archiveTo = await probe('archive', 'Box', d.archive, d.archiveFallback);
+    legs.push(
+      d.voice
+        ? { leg: 'voice', service: 'Deepgram', path: 'connector', backend: d.voice.description, reason: null, probeMs: null }
+        : { leg: 'voice', service: 'Deepgram', path: 'off', backend: 'no audio brief', reason: d.notConfigured?.voice ?? 'Deepgram connection not configured', probeMs: null },
+    );
+    return legs;
+  }
+
+  async function speak(run: MorningRun): Promise<AudioBrief | null> {
+    pendingAudio = null;
+    if (!d.voice) return null;
+    const script = briefScript(run, d.voiceMaxWords ?? 150);
+    if (!script) return null;
+    const audio = await d.voice.speak(script.text);
+    const file = 'brief-audio.wav';
+    mkdirSync(audioDir, { recursive: true });
+    writeFileSync(join(audioDir, `${run.id}.wav`), audio.data);
+    pendingAudio = { runId: run.id, file: { name: file, contentType: audio.contentType, data: audio.data } };
+    return { service: 'deepgram', model: d.voice.model, file, bytes: audio.data.length, seconds: audio.seconds, words: script.words, stories: script.stories, script: script.text };
+  }
+
+  const audioPath = (runId: string): string => {
+    if (!/^(live|sample)-\d{8}T\d{6}Z-[0-9a-f]{4}$/.test(runId)) throw new Error('invalid run id');
+    return join(audioDir, `${runId}.wav`);
+  };
   /** Story vectors computed by brief(), reused by remember() so each story is embedded once. */
   const storyVectors = new Map<number, number[]>();
 
@@ -349,23 +430,33 @@ export function createFollowups(d: FollowupDeps): Followups {
 
   async function archive(run: MorningRun, log: readonly DecisionLogEntry[]): Promise<ArchiveRecord> {
     const path = ['Farol', run.source, run.morning, run.id];
-    const res = await d.archive.store(path, [
+    const audio = pendingAudio && pendingAudio.runId === run.id ? [pendingAudio.file] : [];
+    const res = await archiveTo.store(path, [
       { name: 'brief.md', contentType: 'text/markdown', data: briefMarkdown(run, th.timezone) },
       { name: 'incident-report.md', contentType: 'text/markdown', data: incidentReportMarkdown(run, th.timezone) },
       { name: 'decision-log.jsonl', contentType: 'application/x-ndjson', data: log.map((e) => JSON.stringify(e)).join('\n') + (log.length ? '\n' : '') },
       { name: 'run.json', contentType: 'application/json', data: JSON.stringify(run, null, 2) },
+      ...audio,
     ]);
-    return { backend: d.archive.backend, folder: res.folder, path: res.path, files: res.files };
+    return { backend: archiveTo.backend, folder: res.folder, path: res.path, files: res.files };
   }
 
   return {
-    memoryBackend: memory.backend,
-    archiveBackend: d.archive.backend,
+    get memoryBackend() {
+      return memory.backend;
+    },
+    get archiveBackend() {
+      return archiveTo.backend;
+    },
+    prepare,
+    speak,
+    audioPath,
     recall,
     brief,
     selfGrade,
     remember,
     archive,
-    requests: () => memory.requests + d.archive.requests,
+    requests: () =>
+      d.memory.requests + d.archive.requests + (d.memoryFallback?.requests ?? 0) + (d.archiveFallback?.requests ?? 0) + (d.voice?.requests ?? 0),
   };
 }

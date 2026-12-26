@@ -22,6 +22,7 @@ import { createLlmScorer, createSampleHeuristicScorer, type Scorer } from './sco
 import { createSim, type SimHandle } from './sim/server.ts';
 import { RunStore } from './store.ts';
 import { systemClock, type Clock } from './time.ts';
+import { createDeepgramVoice } from './voice/voice.ts';
 
 export interface SourceWiring {
   readonly source: DataSource;
@@ -53,7 +54,12 @@ export interface AppOptions {
   /** Builds the repair loop for a source; null means diagnose-only. */
   readonly repairFor?: (app: Omit<App, 'runSource' | 'close'>, wiring: SourceWiring) => RepairFn | null;
   /** Replaces the memory or archive backend of a source (tests: failing or recording doubles). */
-  readonly backendsFor?: (source: DataSource, defaults: { memory: VectorMemory; archive: DocumentArchive }) => { memory: VectorMemory; archive: DocumentArchive };
+  readonly backendsFor?: (
+    source: DataSource,
+    defaults: { memory: VectorMemory; archive: DocumentArchive },
+  ) => { memory: VectorMemory; archive: DocumentArchive; memoryFallback?: VectorMemory; archiveFallback?: DocumentArchive };
+  /** Replaces the Deepgram voice (tests: a stub of the gateway). */
+  readonly voice?: import('./voice/voice.ts').VoiceBackend | null;
   /** False for a LIVE-only process (the automation): the simulator then lives in memory and its state file is never touched. */
   readonly persistSim?: boolean;
 }
@@ -113,13 +119,38 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
   // labeled local stand-in. One connector HTTP client, so those calls are counted apart from the pipeline's.
   const connectorHttp = createHttpClient({ timeoutMs: 60_000, clock, log: log.child({ component: 'connectors' }) });
   const s4 = config.stepFour;
+  const voice = opts.voice !== undefined ? opts.voice : s4.voice ? createDeepgramVoice({ gatewayUrl: s4.voice.gatewayUrl, model: s4.voice.model }) : null;
   const followupsFor = (source: DataSource, reader: HorizonReader, store: RunStore): Followups => {
-    const defaults = {
-      memory: s4.pinecone ? createPineconeMemory({ ...s4.pinecone, http: connectorHttp }) : createLocalMemory({ dir: join(store.root, 'memory') }),
-      archive: s4.box ? createBoxArchive({ ...s4.box, http: connectorHttp }) : createLocalArchive({ dir: join(store.root, 'archive') }),
+    const localMemory = createLocalMemory({ dir: join(store.root, 'memory') });
+    const localArchive = createLocalArchive({ dir: join(store.root, 'archive') });
+    // The connector when configured, with the labeled stand-in as the explicit per-run fallback when its gateway
+    // does not answer the probe; the stand-in alone when not configured. Each run records the path it took.
+    const defaults: { memory: VectorMemory; archive: DocumentArchive; memoryFallback?: VectorMemory; archiveFallback?: DocumentArchive } = {
+      memory: s4.pinecone ? createPineconeMemory({ ...s4.pinecone, http: connectorHttp }) : localMemory,
+      archive: s4.box ? createBoxArchive({ ...s4.box, http: connectorHttp }) : localArchive,
+      ...(s4.pinecone ? { memoryFallback: localMemory } : {}),
+      ...(s4.box ? { archiveFallback: localArchive } : {}),
     };
     const b = opts.backendsFor ? opts.backendsFor(source, defaults) : defaults;
-    return createFollowups({ source, memory: b.memory, archive: b.archive, reader, store, thresholds: config.thresholds, config: s4.followup, scanMissLimit: config.observe.scanMissLimit });
+    return createFollowups({
+      source,
+      memory: b.memory,
+      archive: b.archive,
+      ...(b.memoryFallback ? { memoryFallback: b.memoryFallback } : {}),
+      ...(b.archiveFallback ? { archiveFallback: b.archiveFallback } : {}),
+      voice,
+      voiceMaxWords: s4.voice?.maxWords ?? 150,
+      notConfigured: {
+        memory: 'Pinecone connection not configured (FAROL_PINECONE_GATEWAY_URL unset)',
+        archive: 'Box connection not configured (FAROL_BOX_GATEWAY_URL unset)',
+        voice: 'Deepgram connection not configured (FAROL_DEEPGRAM_GATEWAY_URL unset)',
+      },
+      reader,
+      store,
+      thresholds: config.thresholds,
+      config: s4.followup,
+      scanMissLimit: config.observe.scanMissLimit,
+    });
   };
   const liveReader = createHorizonReader(config.liveBaseUrl, liveHttp);
   const sampleReader = createHorizonReader(simBase, sampleHttp);
@@ -146,16 +177,20 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
     'Memory and archive never decide: a recalled incident can only add an escalation (a recurring stall), and a memory, brief, grade or archive failure is recorded on the run without changing the diagnosis or the repair.',
   ];
   const pending = (): string[] => [
-    'LIVE repair end to end against the real admin API: the Horizon admin token is not available yet, so LIVE runs diagnose through public routes only.',
-    'Fly connectors (Custom API for the Horizon admin API, OpenRouter) are not connected in the Fly dashboard yet.',
+    config.liveAdmin.mode === 'gateway'
+      ? `Admin API: the Horizon admin API is reached through the Sprites Custom API connector (the token never enters the Sprite). LIVE writes are ${config.repair.liveWritesEnabled ? 'enabled' : 'off: a LIVE stall is staged and verified as a dry run, nothing is written'}.`
+      : 'Admin API: no Custom API connector configured, so LIVE runs diagnose through public routes only.',
+    config.llm
+      ? `LIVE scorer: ${config.llm.model} through its connector.`
+      : 'LIVE scorer: no LLM connector is configured, so a real LIVE scoring stall is escalated to a human instead of repaired (SAMPLE repairs use the simulator scorer).',
     s4.pinecone
-      ? `Memory: Pinecone index ${s4.pinecone.indexName} through the Sprites gateway.`
+      ? `Memory: Pinecone index ${s4.pinecone.indexName} through the Sprites gateway; a run whose probe gets no answer falls back to the labeled local stand-in and says so.`
       : 'Memory: the Pinecone connection is not set up, so incident recall, story dedupe and self-grades run on a labeled local stand-in (hashed word vectors on the Sprite disk) behind the same interface.',
     s4.box
-      ? `Archive: Box through the Sprites gateway, folder ${s4.box.rootFolderId}.`
+      ? `Archive: Box through the Sprites gateway, folder ${s4.box.rootFolderId}; a run whose probe gets no answer falls back to the labeled local stand-in and says so.`
       : 'Archive: the Box connection is not set up, so the brief, incident report and decision log of each run are archived to a labeled local stand-in (files on the Sprite disk) behind the same interface.',
+    s4.voice ? `Audio brief: Deepgram ${s4.voice.model} through the Sprites gateway, about ${Math.round(s4.voice.maxWords / 2.5)} s.` : 'Audio brief: the Deepgram connection is not set up.',
     'Public read-only view for judges: this control room is private behind Sprite sign-in, because it can trigger break-it-now.',
-    'Deepgram audio brief (build step 5).',
   ];
 
   const base = { config, log, clock, stores, sim, wiring, fence, pending };

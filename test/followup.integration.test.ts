@@ -19,6 +19,7 @@ import { createSampleHeuristicScorer } from '../src/scorer.ts';
 import type { BreakMode } from '../src/sim/world.ts';
 import { RunStore } from '../src/store.ts';
 import { HOUR_MS } from '../src/time.ts';
+import { fixWavHeader, type VoiceBackend } from '../src/voice/voice.ts';
 import { startSim, type SimFixture } from './support.ts';
 
 const NINE_AM = '2026-12-26T12:00:00.000Z';
@@ -27,7 +28,16 @@ interface World {
   readonly f: SimFixture;
   readonly store: RunStore;
   readonly memory: VectorMemory;
-  run(opts?: { mode?: BreakMode; repair?: boolean; memory?: VectorMemory; archive?: DocumentArchive; briefSize?: number }): Promise<MorningRun>;
+  run(opts?: {
+    mode?: BreakMode;
+    repair?: boolean;
+    memory?: VectorMemory;
+    archive?: DocumentArchive;
+    memoryFallback?: VectorMemory;
+    archiveFallback?: DocumentArchive;
+    voice?: VoiceBackend;
+    briefSize?: number;
+  }): Promise<MorningRun>;
 }
 
 async function world(fn: (w: World) => Promise<void>): Promise<void> {
@@ -57,6 +67,9 @@ async function world(fn: (w: World) => Promise<void>): Promise<void> {
           source: 'SAMPLE',
           memory: o.memory ?? memory,
           archive: o.archive ?? archive,
+          ...(o.memoryFallback ? { memoryFallback: o.memoryFallback } : {}),
+          ...(o.archiveFallback ? { archiveFallback: o.archiveFallback } : {}),
+          ...(o.voice ? { voice: o.voice } : {}),
           reader: f.reader,
           store,
           thresholds: f.config.thresholds,
@@ -237,6 +250,7 @@ describe('memory, brief, self-grade and archive (SAMPLE simulator, local stand-i
         backend: 'box',
         description: 'failing test double',
         requests: 0,
+        probe: async () => {},
         store: async () => {
           throw new Error('Box upload brief.md: HTTP 500');
         },
@@ -255,6 +269,115 @@ describe('memory, brief, self-grade and archive (SAMPLE simulator, local stand-i
       f.clock.advance(HOUR_MS);
       const ok = await run();
       assert.deepEqual(ok.followupErrors, []);
+    });
+  });
+  it('connector legs: a gateway that does not answer its probe sends that run to the labeled stand-in, and the run says so', async () => {
+    await world(async ({ f, store, memory, run }) => {
+      const deadPinecone: VectorMemory = {
+        ...memory,
+        backend: 'pinecone',
+        description: 'Pinecone test double',
+        probe: async () => {
+          throw new Error('Pinecone describe_index_stats: network error');
+        },
+        embed: async () => {
+          throw new Error('must not be called after a failed probe');
+        },
+      };
+      const box: DocumentArchive = { ...createLocalArchive({ dir: join(store.root, 'box-double') }), backend: 'box', description: 'Box test double' };
+      const r = await run({ memory: deadPinecone, memoryFallback: memory, archive: box, archiveFallback: createLocalArchive({ dir: join(store.root, 'unused') }) });
+      assert.deepEqual(r.followupErrors, []);
+      const legs = Object.fromEntries((r.connectors ?? []).map((l) => [l.leg, l]));
+      assert.equal(legs['memory']?.path, 'standin');
+      assert.match(legs['memory']?.reason ?? '', /^fallback, Pinecone gateway did not answer the probe: .*network error/);
+      assert.equal(legs['archive']?.path, 'connector');
+      assert.equal(legs['archive']?.reason, null);
+      assert.equal(legs['voice']?.path, 'off');
+      assert.equal(r.brief?.memoryBackend, 'local-standin');
+      assert.equal(r.archive?.backend, 'box');
+      const log = store.readLog(r.id).find((e) => e.name === 'connectors');
+      assert.ok(log, 'the path is in the decision log');
+      assert.match(log.summary, /Pinecone: local stand-in \(fallback/);
+      // The next run probes again: once the gateway answers, the connector is back.
+      f.clock.advance(HOUR_MS);
+      const healthyPinecone: VectorMemory = { ...memory, backend: 'pinecone', description: 'Pinecone test double', probe: async () => {} };
+      const r2 = await run({ memory: healthyPinecone, memoryFallback: memory, archive: box });
+      assert.equal(r2.connectors?.find((l) => l.leg === 'memory')?.path, 'connector');
+    });
+  });
+
+  it('audio brief: the confident brief is read aloud, kept for the control room and archived next to the brief', async () => {
+    await world(async ({ store, run }) => {
+      const spoken: string[] = [];
+      const wav = (seconds: number): Uint8Array => {
+        const b = Buffer.alloc(44 + seconds * 48_000);
+        b.write('RIFF', 0, 'ascii');
+        b.writeUInt32LE(0x7fffff00, 4);
+        b.write('WAVEfmt ', 8, 'ascii');
+        b.writeUInt32LE(16, 16);
+        b.writeUInt16LE(1, 20);
+        b.writeUInt16LE(1, 22);
+        b.writeUInt32LE(24_000, 24);
+        b.writeUInt32LE(48_000, 28);
+        b.writeUInt16LE(2, 32);
+        b.writeUInt16LE(16, 34);
+        b.write('data', 36, 'ascii');
+        b.writeUInt32LE(0x7fffff00, 40);
+        return new Uint8Array(b);
+      };
+      const voice: VoiceBackend = {
+        service: 'deepgram',
+        model: 'flux-test-en',
+        description: 'Deepgram test double',
+        requests: 0,
+        speak: async (text) => {
+          spoken.push(text);
+          const data = fixWavHeader(wav(3));
+          return { data, contentType: 'audio/wav', seconds: 3 };
+        },
+      };
+      const r = await run({ voice });
+      assert.equal(r.brief?.confident, true);
+      assert.equal(spoken.length, 1);
+      assert.ok(r.audio);
+      assert.equal(r.audio.seconds, 3);
+      assert.ok(r.audio.words <= 150, `script of ${r.audio.words} words`);
+      const first = r.brief?.stories[0];
+      assert.ok(first);
+      assert.ok(spoken[0]!.indexOf(first.title.replace(/[*_`#>|[\]{}~^]/g, '').slice(0, 20)) > 0, 'best story is read first');
+      assert.match(spoken[0]!, /sample data from the simulator/);
+      const local = join(store.root, 'audio', `${r.id}.wav`);
+      assert.ok(existsSync(local));
+      assert.equal(readFileSync(local).readUInt32LE(40), 3 * 48_000, 'WAV data size rewritten to the real size');
+      assert.ok(r.archive?.files.some((x) => x.name === 'brief-audio.wav' && x.bytes === 44 + 3 * 48_000));
+      assert.equal(r.connectors?.find((l) => l.leg === 'voice')?.path, 'connector');
+    });
+  });
+
+  it('audio brief: no confident brief means nothing is read aloud; a voice failure is a follow-up error only', async () => {
+    await world(async ({ run }) => {
+      let calls = 0;
+      const voice: VoiceBackend = {
+        service: 'deepgram',
+        model: 'flux-test-en',
+        description: 'Deepgram test double',
+        requests: 0,
+        speak: async () => {
+          calls++;
+          throw new Error('Deepgram v2/speak: HTTP 503');
+        },
+      };
+      const stalled = await run({ mode: 'scoring', repair: false, voice });
+      assert.notEqual(stalled.brief?.confident, true);
+      assert.equal(calls, 0);
+      assert.equal(stalled.audio, null);
+      const healthy = await run({ voice });
+      assert.equal(calls, 1);
+      assert.equal(healthy.audio, null);
+      assert.equal(healthy.outcome, 'repaired', 'the stall left by the first run is repaired, and the voice failure changes nothing');
+      assert.equal(healthy.brief?.confident, true);
+      assert.ok(healthy.followupErrors.some((e) => /audio brief: Deepgram v2\/speak: HTTP 503/.test(e)));
+      assert.ok(healthy.archive && !healthy.archive.files.some((x) => x.name === 'brief-audio.wav'));
     });
   });
 });

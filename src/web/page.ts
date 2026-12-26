@@ -106,15 +106,34 @@ function runDetails(run: MorningRun, tz: string): string {
     ? `<h4>Escalation</h4><p>${esc(run.escalation.reason)}</p><ul>${run.escalation.actions.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>`
     : '';
   return `${obsLine}${checks}${run.repair ? repairSection(run.repair, tz) : ''}${esc8}${run.error ? `<p class="warn">Error: ${esc(run.error)}</p>` : ''}
-${memorySection(run, tz)}${briefSection(run)}${gradeSection(run, tz)}${archiveSection(run)}
+${connectorsSection(run)}${memorySection(run, tz)}${briefSection(run)}${audioSection(run)}${gradeSection(run, tz)}${archiveSection(run)}
 <p class="muted">Decision log: <a href="/api/runs/${esc(run.id)}/log">/api/runs/${esc(run.id)}/log</a>, run record: <a href="/api/runs/${esc(run.id)}">/api/runs/${esc(run.id)}</a>.</p>`;
 }
 
 const BACKEND_LABEL: Readonly<Record<string, string>> = {
   pinecone: 'Pinecone',
   box: 'Box',
-  'local-standin': 'local stand-in (connection not set up)',
+  'local-standin': 'local stand-in',
 };
+
+/** Which path each connector leg took on this run, said plainly: the real connector or the stand-in, and why. */
+function connectorsSection(run: MorningRun): string {
+  const legs = run.connectors ?? null;
+  if (!legs) return run.recall || run.brief || run.archive ? '<p class="muted">Connector paths: not recorded (run from before build step 5).</p>' : '';
+  const row = (l: (typeof legs)[number]): string => {
+    const what = l.path === 'connector' ? `<strong>${esc(l.service)} connector</strong>` : l.path === 'standin' ? '<strong class="warn">local stand-in</strong>' : '<strong>off</strong>';
+    return `<tr><td>${esc(l.leg)}</td><td>${what}</td><td>${esc(l.backend)}${l.reason ? `<br><span class="muted">${esc(l.reason)}</span>` : ''}${l.probeMs !== null ? `<br><span class="muted">probe ${esc(l.probeMs)} ms</span>` : ''}</td></tr>`;
+  };
+  return `<h4>Connector paths this run</h4><table><thead><tr><th>Leg</th><th>Path</th><th>Backend</th></tr></thead><tbody>${legs.map(row).join('')}</tbody></table>`;
+}
+
+function audioSection(run: MorningRun): string {
+  const a = run.audio ?? null;
+  if (!a) return '';
+  return `<h4>Audio brief</h4><audio controls preload="none" src="/api/runs/${esc(run.id)}/audio"></audio>
+<p class="muted">${esc(a.seconds)} s, ${esc(a.words)} words, ${esc(a.stories)} stories, read by Deepgram <code>${esc(a.model)}</code> through the Sprites gateway; archived as <code>${esc(a.file)}</code>.</p>
+<details><summary>Script (built by code from the brief)</summary><p>${esc(a.script)}</p></details>`;
+}
 
 function memorySection(run: MorningRun, tz: string): string {
   const r = run.recall ?? null;

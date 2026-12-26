@@ -1,6 +1,8 @@
 // Public control room. Read-only except POST /break, which can only touch the
 // SAMPLE simulator and is rate limited.
 
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AppConfig } from '../config.ts';
 import { DECISION_TABLE } from '../diagnose.ts';
@@ -34,7 +36,7 @@ const SECURITY_HEADERS = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'x-frame-options': 'DENY',
-  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
 } as const;
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -120,6 +122,19 @@ export function createControlRoom(deps: ControlRoomDeps): Server {
       }
       const limit = Math.min(100, Math.max(1, Number(u.searchParams.get('limit') ?? 20) || 20));
       json(res, 200, { source: src, runs: deps.stores[src].listRuns(limit) });
+      return;
+    }
+    const am = /^\/api\/runs\/([A-Za-z0-9-]+)\/audio$/.exec(path);
+    if (method === 'GET' && am && am[1] !== undefined) {
+      const run = findRun(am[1]);
+      const file = run?.audio ? join(deps.stores[run.source].root, 'audio', `${run.id}.wav`) : null;
+      if (!run || !file || !existsSync(file)) {
+        json(res, 404, { error: 'no audio brief for this run' });
+        return;
+      }
+      const data = readFileSync(file);
+      res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': String(data.length), 'cache-control': 'private, max-age=3600', ...SECURITY_HEADERS });
+      res.end(data);
       return;
     }
     const m = /^\/api\/runs\/([A-Za-z0-9-]+)(\/log)?$/.exec(path);

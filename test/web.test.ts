@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,6 +48,18 @@ describe('control room', () => {
     dir = mkdtempSync(join(tmpdir(), 'farol-web-'));
     const stores = { LIVE: new RunStore(dir, 'LIVE'), SAMPLE: new RunStore(dir, 'SAMPLE') };
     stores.LIVE.saveRun(fakeRun('LIVE', 'live-20261226T120000Z-aaaa', 'live note'));
+    const voiced: MorningRun = {
+      ...fakeRun('LIVE', 'live-20261226T121500Z-bbbb', 'voiced'),
+      connectors: [
+        { leg: 'memory', service: 'Pinecone', path: 'connector', backend: 'Pinecone index farol', reason: null, probeMs: 160 },
+        { leg: 'archive', service: 'Box', path: 'standin', backend: 'local stand-in archive', reason: 'fallback, Box gateway did not answer the probe: timeout', probeMs: 15000 },
+        { leg: 'voice', service: 'Deepgram', path: 'connector', backend: 'Deepgram flux-haley-en', reason: null, probeMs: null },
+      ],
+      audio: { service: 'deepgram', model: 'flux-haley-en', file: 'brief-audio.wav', bytes: 48, seconds: 0, words: 9, stories: 1, script: 'Farol brief <b>x</b>' },
+    };
+    stores.LIVE.saveRun(voiced);
+    mkdirSync(join(stores.LIVE.root, 'audio'), { recursive: true });
+    writeFileSync(join(stores.LIVE.root, 'audio', 'live-20261226T121500Z-bbbb.wav'), Buffer.from('RIFF0000WAVE'));
     stores.SAMPLE.saveRun(fakeRun('SAMPLE', 'sample-20261226T120000Z-bbbb', '<script>alert(1)</script>'));
     const graded: MorningRun = {
       ...fakeRun('SAMPLE', 'sample-20261226T125000Z-cccc', 'step four'),
@@ -83,13 +95,30 @@ describe('control room', () => {
     assert.match(html, /Self-grades: 1 correct, 0 wrong, 0 unverifiable; best-story picks 0 held of 1/);
     assert.match(html, /<h4>Memory<\/h4>/);
     assert.match(html, /that call was graded correct/);
-    assert.match(html, /local stand-in \(connection not set up\)/);
+    assert.match(html, /local stand-in/);
+    assert.match(html, /Connector paths: not recorded/);
     assert.ok(html.includes('Sample: &lt;b&gt;model&lt;/b&gt; story'));
     assert.ok(!html.includes('javascript:alert'), 'non-http story links are dropped');
     assert.match(html, /was <strong>correct<\/strong>/);
     assert.match(html, /Best-story pick: <strong>missed<\/strong>/);
     assert.match(html, /Farol\/SAMPLE\/2026-12-26\/sample-20261226T125000Z-cccc/);
     assert.match(html, /1 duplicate skipped/);
+  });
+
+  it('says which path each connector leg took, and serves the audio brief', async () => {
+    const html = await (await fetch(`${base}/`)).text();
+    assert.match(html, /<h4>Connector paths this run<\/h4>/);
+    assert.match(html, /<strong>Pinecone connector<\/strong>/);
+    assert.match(html, /<strong class="warn">local stand-in<\/strong>.*fallback, Box gateway did not answer the probe: timeout/s);
+    assert.match(html, /<audio controls preload="none" src="\/api\/runs\/live-20261226T121500Z-bbbb\/audio">/);
+    assert.ok(html.includes('Farol brief &lt;b&gt;x&lt;/b&gt;'));
+    const res = await fetch(`${base}/api/runs/live-20261226T121500Z-bbbb/audio`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'audio/wav');
+    assert.match(res.headers.get('content-security-policy') ?? '', /media-src 'self'/);
+    assert.equal(Buffer.from(await res.arrayBuffer()).toString('ascii'), 'RIFF0000WAVE');
+    assert.equal((await fetch(`${base}/api/runs/live-20261226T120000Z-aaaa/audio`)).status, 404);
+    assert.equal((await fetch(`${base}/api/runs/live-20990101T000000Z-zzzz/audio`)).status, 404);
   });
 
   it('renders both lanes, separately labeled, with the decision table and the fence', async () => {
