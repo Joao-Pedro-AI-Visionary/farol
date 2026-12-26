@@ -341,7 +341,7 @@ describe('memory, brief, self-grade and archive (SAMPLE simulator, local stand-i
       assert.equal(spoken.length, 1);
       assert.ok(r.audio);
       assert.equal(r.audio.seconds, 3);
-      assert.ok(r.audio.words <= 150, `script of ${r.audio.words} words`);
+      assert.ok(r.audio.words <= 90, `script of ${r.audio.words} words`);
       const first = r.brief?.stories[0];
       assert.ok(first);
       assert.ok(spoken[0]!.indexOf(first.title.replace(/[*_`#>|[\]{}~^]/g, '').slice(0, 20)) > 0, 'best story is read first');
