@@ -1,5 +1,5 @@
 // Farol command line.
-//   node src/cli.ts run --source live|sample [--trigger automation|manual]
+//   node src/cli.ts run --source live|sample [--trigger automation|manual] [--note text]
 //   node src/cli.ts serve
 // The Sprite automation runs `run --source live --trigger automation`.
 
@@ -12,7 +12,7 @@ export async function main(argv: string[], appOptions: AppOptions = {}): Promise
   const { positionals, values } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { source: { type: 'string', default: 'live' }, trigger: { type: 'string', default: 'manual' } },
+    options: { source: { type: 'string', default: 'live' }, trigger: { type: 'string', default: 'manual' }, note: { type: 'string' } },
   });
   const command = positionals[0];
   if (command !== 'run' && command !== 'serve') {
@@ -30,7 +30,8 @@ export async function main(argv: string[], appOptions: AppOptions = {}): Promise
       await app.close();
       return 2;
     }
-    const run = await app.runSource(source as DataSource, trigger as RunTrigger);
+    const note = values.note?.trim().slice(0, 300);
+    const run = await app.runSource(source as DataSource, trigger as RunTrigger, note === undefined || note === '' ? undefined : note);
     await app.close();
     if (!run) return 3;
     process.stdout.write(

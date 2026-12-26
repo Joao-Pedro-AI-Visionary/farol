@@ -236,6 +236,6 @@ ${d.breakForm ? breakSection(d.breakForm) : ''}
 ${d.lanes.map((l) => lane(l, d.config, d.now, open)).join('')}
 <section id="fence"><h2>The fence</h2><ul>${d.fence.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></section>
 ${decisionTable(d.config)}
-<section id="pending"><h2>Not built yet, or waiting on the Sprite</h2><ul>${d.pending.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></section>
+<section id="pending"><h2>Not built yet, or waiting on a connection</h2><ul>${d.pending.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></section>
 </main></body></html>`;
 }
