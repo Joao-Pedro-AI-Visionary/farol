@@ -1,0 +1,23 @@
+{
+  "name": "farol",
+  "version": "0.1.0",
+  "description": "Farol: a Sprite-resident agent that guards a daily AI-news video pipeline against its morning stall, repairs the scoring queue behind a checkpoint, verifies or rolls back.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test --test-reporter=spec \"test/**/*.test.ts\"",
+    "check": "npm run typecheck && npm test",
+    "start": "node src/cli.ts serve",
+    "run:live": "node src/cli.ts run --source live",
+    "run:sample": "node src/cli.ts run --source sample"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

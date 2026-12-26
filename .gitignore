@@ -1,0 +1,9 @@
+node_modules/
+data/
+*.log
+.env
+.env.*
+# local Sprites CLI context (names the personal org); never commit
+.sprite
+# private build brief, not part of the public repository
+MISSAO-FAROL.md

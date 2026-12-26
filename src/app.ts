@@ -1,0 +1,168 @@
+// Composition root: wires config, clients, stores, the SAMPLE simulator and
+// the repair loop for each data source. LIVE and SAMPLE get separate stores,
+// separate HTTP base URLs and separate admin credentials.
+
+import { createServer, type Server } from 'node:http';
+import { join } from 'node:path';
+import { runMorning, type RepairFn } from './agent.ts';
+import { loadConfig, readAdminToken, type AppConfig, type Env } from './config.ts';
+import type { DataSource, MorningRun, RunTrigger } from './domain.ts';
+import { createHorizonAdmin, type HorizonAdmin } from './horizon/admin.ts';
+import { createHorizonReader, type HorizonReader } from './horizon/reader.ts';
+import { createHttpClient, type HttpClient } from './http.ts';
+import { createLogger, type Logger } from './log.ts';
+import { createSim, type SimHandle } from './sim/server.ts';
+import { RunStore } from './store.ts';
+import { systemClock, type Clock } from './time.ts';
+
+export interface SourceWiring {
+  readonly source: DataSource;
+  readonly http: HttpClient;
+  readonly reader: HorizonReader;
+  readonly admin: HorizonAdmin | null;
+  readonly store: RunStore;
+}
+
+export interface App {
+  readonly config: AppConfig;
+  readonly log: Logger;
+  readonly clock: Clock;
+  readonly stores: Readonly<Record<DataSource, RunStore>>;
+  readonly sim: SimHandle;
+  readonly wiring: Readonly<Record<DataSource, SourceWiring>>;
+  /** Runs one morning for a source. Returns null when another run of that source holds the lock. */
+  runSource(source: DataSource, trigger: RunTrigger, note?: string): Promise<MorningRun | null>;
+  fence(): string[];
+  pending(): string[];
+  close(): Promise<void>;
+}
+
+export interface AppOptions {
+  readonly env?: Env;
+  readonly clock?: Clock;
+  readonly log?: Logger;
+  /** Builds the repair loop for a source; null means diagnose-only. */
+  readonly repairFor?: (app: Omit<App, 'runSource' | 'close'>, wiring: SourceWiring) => RepairFn | null;
+  /** False for a LIVE-only process (the automation): the simulator then lives in memory and its state file is never touched. */
+  readonly persistSim?: boolean;
+}
+
+async function listenLoopback(server: Server): Promise<number> {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const a = server.address();
+  if (a === null || typeof a === 'string') throw new Error('simulator has no port');
+  return a.port;
+}
+
+export async function createApp(opts: AppOptions = {}): Promise<App> {
+  const env = opts.env ?? process.env;
+  const config = loadConfig(env);
+  const clock = opts.clock ?? systemClock;
+  const log = opts.log ?? createLogger({ base: { app: 'farol' } });
+  const stores = { LIVE: new RunStore(config.dataDir, 'LIVE'), SAMPLE: new RunStore(config.dataDir, 'SAMPLE') };
+
+  const sim = createSim({
+    clock,
+    options: { slots: config.thresholds.collectionSlots, timezone: config.thresholds.timezone, historyDays: 8, retainDays: 10 },
+    statePath: opts.persistSim === false ? null : join(stores.SAMPLE.root, 'sim-state.json'),
+  });
+  sim.save();
+  const simServer = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://localhost');
+    sim
+      .handle(req, res, u.pathname, u.searchParams)
+      .then((handled) => {
+        if (!handled) {
+          res.writeHead(404, { 'content-type': 'application/json', 'x-farol-data': 'SAMPLE' });
+          res.end('{"error":"not found"}');
+        }
+      })
+      .catch((err: unknown) => {
+        log.error('simulator request failed', { error: err instanceof Error ? err.message : String(err) });
+        res.writeHead(500);
+        res.end();
+      });
+  });
+  const simPort = await listenLoopback(simServer);
+  const simBase = `http://127.0.0.1:${simPort}`;
+
+  const timeoutMs = config.observe.requestTimeoutMs;
+  const liveHttp = createHttpClient({ timeoutMs, clock, log: log.child({ source: 'LIVE' }) });
+  const sampleHttp = createHttpClient({ timeoutMs: 10_000, clock, log: log.child({ source: 'SAMPLE' }), retryDelayMs: 200 });
+
+  let liveAdmin: HorizonAdmin | null = null;
+  if (config.liveAdmin.mode === 'gateway') {
+    liveAdmin = createHorizonAdmin({ mode: 'gateway', baseUrl: config.liveAdmin.baseUrl, http: liveHttp });
+  } else if (config.liveAdmin.mode === 'env-token') {
+    const token = readAdminToken(env);
+    if (token) liveAdmin = createHorizonAdmin({ mode: 'env-token', baseUrl: config.liveAdmin.baseUrl, http: liveHttp, token });
+  }
+
+  const wiring: Record<DataSource, SourceWiring> = {
+    LIVE: { source: 'LIVE', http: liveHttp, reader: createHorizonReader(config.liveBaseUrl, liveHttp), admin: liveAdmin, store: stores.LIVE },
+    SAMPLE: {
+      source: 'SAMPLE',
+      http: sampleHttp,
+      reader: createHorizonReader(simBase, sampleHttp),
+      admin: createHorizonAdmin({ mode: 'sample', baseUrl: simBase, http: sampleHttp, token: sim.adminToken }),
+      store: stores.SAMPLE,
+    },
+  };
+
+  const fence = (): string[] => [
+    'Repair allowlist: the only write Farol can make is POST /api/items/{id}/score, and only when the decision table says fila_pontuacao_travada. Collection stalls and anything inconclusive are escalated.',
+    'Never publishes: there is no code path that posts, records or sends anything public.',
+    `Batch cap: at most ${config.repair.maxItemsPerRepair} items per repair, one model call each.`,
+    'Checkpoint before the first write, two-phase verification (score distribution before writing, feed freshness after), automatic rollback of agent state and escalation on failure.',
+    `Writes to the LIVE pipeline need an explicit opt-in: currently ${config.repair.liveWritesEnabled ? 'enabled' : 'disabled (dry run: stage and verify, no writes)'}.`,
+    `Kill switch: ${config.repair.killSwitch ? 'ENGAGED, diagnose only' : 'off'}.`,
+    'Secrets: the admin token is read from the environment or, on the Sprite, attached by the connector gateway; it never enters code, logs or the repository.',
+  ];
+  const pending = (): string[] => [
+    'Sprite deployment: the Fly.io account is blocked on billing, so this control room runs locally for now.',
+    'Native Sprites 2 automation waking Farol before the morning deadline (definition written, not yet created).',
+    'Sprite checkpoint before each repair (sprite-env checkpoints create); local state checkpoints work today.',
+    'LIVE repair end to end against the real admin API (token not available yet).',
+    'Pinecone memory and self-grade, Box archive, Deepgram audio brief (build steps 4 and 5).',
+  ];
+
+  const base = { config, log, clock, stores, sim, wiring, fence, pending };
+  const repairs: Record<DataSource, RepairFn | null> = {
+    LIVE: opts.repairFor ? opts.repairFor(base, wiring.LIVE) : null,
+    SAMPLE: opts.repairFor ? opts.repairFor(base, wiring.SAMPLE) : null,
+  };
+
+  return {
+    ...base,
+    async runSource(source, trigger, note) {
+      const w = wiring[source];
+      const release = w.store.tryLock();
+      if (!release) {
+        log.warn('another run holds the lock', { source });
+        return null;
+      }
+      try {
+        return await runMorning({
+          source,
+          trigger,
+          store: w.store,
+          observe: { reader: w.reader, admin: w.admin, config: config.observe },
+          http: w.http,
+          thresholds: config.thresholds,
+          deadline: config.deadline,
+          clock,
+          log,
+          repair: repairs[source],
+          ...(note !== undefined ? { note } : {}),
+        });
+      } finally {
+        if (source === 'SAMPLE') sim.save();
+        release();
+      }
+    },
+    async close() {
+      sim.save();
+      await new Promise<void>((resolve) => simServer.close(() => resolve()));
+    },
+  };
+}
