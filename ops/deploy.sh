@@ -93,10 +93,13 @@ done
 [ "$ok" = 1 ] || { echo "control room did not answer on 127.0.0.1:8080" >&2; "$FLY" sprites services logs -s "$SPRITE" --no-tail http 2>&1 | tail -n 30; exit 1; }
 echo
 URL=$("$FLY" sprites url -s "$SPRITE" 2>/dev/null | grep -Eo 'https://[^ ]+' | head -n 1)
-code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' -H 'accept: application/json' "$URL/api/runs")
-echo "anonymous GET $URL/api/runs -> $code"
+# The anonymous probes run from inside the Sprite but go out through the public
+# edge, like any visitor (some local egress proxies hold sprites.app POSTs open).
+probe() { sx sh -c "curl -s -o /dev/null -m 20 -w '%{http_code}' $1 '$URL$2'"; }
+code=$(probe "-H accept:application/json" /api/runs)
+echo "anonymous GET  $URL/api/runs -> $code"
 case "$code" in 401|302|403) ;; *) echo "refusing to finish: the Sprite URL answered $code without sign-in" >&2; exit 1 ;; esac
-code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' -X POST -d mode=scoring "$URL/break")
+code=$(probe "-X POST -d mode=scoring" /break)
 echo "anonymous POST $URL/break -> $code"
 case "$code" in 401|302|403) ;; *) echo "refusing to finish: break-it-now answered $code without sign-in" >&2; exit 1 ;; esac
 echo "deployed $REV"

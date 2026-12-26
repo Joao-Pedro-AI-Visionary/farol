@@ -56,12 +56,13 @@ async function readForm(req: IncomingMessage, max = 2048): Promise<URLSearchPara
 
 /**
  * Browsers reach the private Sprite URL with a sign-in cookie, so a form on another
- * site could post here on the user's behalf. Refuse any request a browser marks as
- * cross-site, or whose Origin is not this host. Non-browser clients send neither header.
+ * site could post here on the user's behalf. Modern browsers send Sec-Fetch-Site,
+ * which is trusted first (the Sprite edge may rewrite Host, so Origin-vs-Host is only
+ * the fallback for browsers without it). Non-browser clients send neither header.
  */
 export function sameOrigin(req: IncomingMessage): boolean {
   const site = req.headers['sec-fetch-site'];
-  if (site !== undefined && site !== 'same-origin' && site !== 'none') return false;
+  if (site !== undefined) return site === 'same-origin' || site === 'none';
   const origin = req.headers.origin;
   if (origin === undefined) return true;
   if (origin === 'null') return false;
