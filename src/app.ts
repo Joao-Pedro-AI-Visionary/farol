@@ -5,6 +5,11 @@
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { runMorning, type RepairFn } from './agent.ts';
+import { createLocalArchive, type DocumentArchive } from './archive/archive.ts';
+import { createBoxArchive } from './archive/box.ts';
+import { createFollowups, type Followups } from './followup.ts';
+import { createLocalMemory, type VectorMemory } from './memory/memory.ts';
+import { createPineconeMemory } from './memory/pinecone.ts';
 import { createLocalStateCheckpointer, createSpriteCheckpointer, type Checkpointer } from './checkpoint.ts';
 import { loadConfig, readAdminToken, readLlmKey, type AppConfig, type Env } from './config.ts';
 import type { DataSource, MorningRun, RunTrigger } from './domain.ts';
@@ -24,6 +29,7 @@ export interface SourceWiring {
   readonly reader: HorizonReader;
   readonly admin: HorizonAdmin | null;
   readonly store: RunStore;
+  readonly followups: Followups;
 }
 
 export interface App {
@@ -46,6 +52,8 @@ export interface AppOptions {
   readonly log?: Logger;
   /** Builds the repair loop for a source; null means diagnose-only. */
   readonly repairFor?: (app: Omit<App, 'runSource' | 'close'>, wiring: SourceWiring) => RepairFn | null;
+  /** Replaces the memory or archive backend of a source (tests: failing or recording doubles). */
+  readonly backendsFor?: (source: DataSource, defaults: { memory: VectorMemory; archive: DocumentArchive }) => { memory: VectorMemory; archive: DocumentArchive };
   /** False for a LIVE-only process (the automation): the simulator then lives in memory and its state file is never touched. */
   readonly persistSim?: boolean;
 }
@@ -101,14 +109,29 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
     if (token) liveAdmin = createHorizonAdmin({ mode: 'env-token', baseUrl: config.liveAdmin.baseUrl, http: liveHttp, token });
   }
 
+  // Memory and archive: the partner service through its Sprites connector when configured, otherwise the
+  // labeled local stand-in. One connector HTTP client, so those calls are counted apart from the pipeline's.
+  const connectorHttp = createHttpClient({ timeoutMs: 60_000, clock, log: log.child({ component: 'connectors' }) });
+  const s4 = config.stepFour;
+  const followupsFor = (source: DataSource, reader: HorizonReader, store: RunStore): Followups => {
+    const defaults = {
+      memory: s4.pinecone ? createPineconeMemory({ ...s4.pinecone, http: connectorHttp }) : createLocalMemory({ dir: join(store.root, 'memory') }),
+      archive: s4.box ? createBoxArchive({ ...s4.box, http: connectorHttp }) : createLocalArchive({ dir: join(store.root, 'archive') }),
+    };
+    const b = opts.backendsFor ? opts.backendsFor(source, defaults) : defaults;
+    return createFollowups({ source, memory: b.memory, archive: b.archive, reader, store, thresholds: config.thresholds, config: s4.followup, scanMissLimit: config.observe.scanMissLimit });
+  };
+  const liveReader = createHorizonReader(config.liveBaseUrl, liveHttp);
+  const sampleReader = createHorizonReader(simBase, sampleHttp);
   const wiring: Record<DataSource, SourceWiring> = {
-    LIVE: { source: 'LIVE', http: liveHttp, reader: createHorizonReader(config.liveBaseUrl, liveHttp), admin: liveAdmin, store: stores.LIVE },
+    LIVE: { source: 'LIVE', http: liveHttp, reader: liveReader, admin: liveAdmin, store: stores.LIVE, followups: followupsFor('LIVE', liveReader, stores.LIVE) },
     SAMPLE: {
       source: 'SAMPLE',
       http: sampleHttp,
-      reader: createHorizonReader(simBase, sampleHttp),
+      reader: sampleReader,
       admin: createHorizonAdmin({ mode: 'sample', baseUrl: simBase, http: sampleHttp, token: sim.adminToken }),
       store: stores.SAMPLE,
+      followups: followupsFor('SAMPLE', sampleReader, stores.SAMPLE),
     },
   };
 
@@ -119,13 +142,20 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
     'Checkpoint before the first write, two-phase verification (score distribution before writing, feed freshness after), automatic rollback of agent state and escalation on failure.',
     `Writes to the LIVE pipeline need an explicit opt-in: currently ${config.repair.liveWritesEnabled ? 'enabled' : 'disabled (dry run: stage and verify, no writes)'}.`,
     `Kill switch: ${config.repair.killSwitch ? 'ENGAGED, diagnose only' : 'off'}.`,
-    'Secrets: the admin token is read from the environment or, on the Sprite, attached by the connector gateway; it never enters code, logs or the repository.',
+    'Secrets: the admin token is read from the environment or, on the Sprite, attached by the connector gateway; it never enters code, logs or the repository. Pinecone and Box are reached only through the Sprites gateway, with no key in the Sprite.',
+    'Memory and archive never decide: a recalled incident can only add an escalation (a recurring stall), and a memory, brief, grade or archive failure is recorded on the run without changing the diagnosis or the repair.',
   ];
   const pending = (): string[] => [
     'LIVE repair end to end against the real admin API: the Horizon admin token is not available yet, so LIVE runs diagnose through public routes only.',
-    'Fly connectors (Custom API for the Horizon admin API, OpenRouter, Pinecone, Box) are not connected in the Fly dashboard yet.',
+    'Fly connectors (Custom API for the Horizon admin API, OpenRouter) are not connected in the Fly dashboard yet.',
+    s4.pinecone
+      ? `Memory: Pinecone index ${s4.pinecone.indexName} through the Sprites gateway.`
+      : 'Memory: the Pinecone connection is not set up, so incident recall, story dedupe and self-grades run on a labeled local stand-in (hashed word vectors on the Sprite disk) behind the same interface.',
+    s4.box
+      ? `Archive: Box through the Sprites gateway, folder ${s4.box.rootFolderId}.`
+      : 'Archive: the Box connection is not set up, so the brief, incident report and decision log of each run are archived to a labeled local stand-in (files on the Sprite disk) behind the same interface.',
     'Public read-only view for judges: this control room is private behind Sprite sign-in, because it can trigger break-it-now.',
-    'Pinecone memory and self-grade, Box archive, Deepgram audio brief (build steps 4 and 5).',
+    'Deepgram audio brief (build step 5).',
   ];
 
   const base = { config, log, clock, stores, sim, wiring, fence, pending };
@@ -179,6 +209,7 @@ export async function createApp(opts: AppOptions = {}): Promise<App> {
           clock,
           log,
           repair: repairs[source],
+          followups: w.followups,
           ...(note !== undefined ? { note } : {}),
         });
       } finally {

@@ -60,7 +60,8 @@ function costText(run: MorningRun): string {
   if (run.outcome === 'in_progress') return 'Running';
   const c = run.cost;
   const llm = c.llmCalls > 0 ? `, ${c.llmCalls} model calls, ${c.promptTokens + c.completionTokens} tokens` : ', no model calls';
-  return `${c.httpRequests} HTTP requests${llm}, ${(c.durationMs / 1000).toFixed(1)} s`;
+  const conn = c.connectorRequests ? `, ${c.connectorRequests} memory/archive requests` : '';
+  return `${c.httpRequests} HTTP requests${llm}${conn}, ${(c.durationMs / 1000).toFixed(1)} s`;
 }
 
 function evidenceTable(ev: Readonly<Record<string, unknown>>): string {
@@ -105,7 +106,63 @@ function runDetails(run: MorningRun, tz: string): string {
     ? `<h4>Escalation</h4><p>${esc(run.escalation.reason)}</p><ul>${run.escalation.actions.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>`
     : '';
   return `${obsLine}${checks}${run.repair ? repairSection(run.repair, tz) : ''}${esc8}${run.error ? `<p class="warn">Error: ${esc(run.error)}</p>` : ''}
-<p class="muted">Self-grade of this call: ${esc(run.selfGrade ?? 'not built yet (build step 4, Pinecone memory)')}. Decision log: <a href="/api/runs/${esc(run.id)}/log">/api/runs/${esc(run.id)}/log</a>, run record: <a href="/api/runs/${esc(run.id)}">/api/runs/${esc(run.id)}</a>.</p>`;
+${memorySection(run, tz)}${briefSection(run)}${gradeSection(run, tz)}${archiveSection(run)}
+<p class="muted">Decision log: <a href="/api/runs/${esc(run.id)}/log">/api/runs/${esc(run.id)}/log</a>, run record: <a href="/api/runs/${esc(run.id)}">/api/runs/${esc(run.id)}</a>.</p>`;
+}
+
+const BACKEND_LABEL: Readonly<Record<string, string>> = {
+  pinecone: 'Pinecone',
+  box: 'Box',
+  'local-standin': 'local stand-in (connection not set up)',
+};
+
+function memorySection(run: MorningRun, tz: string): string {
+  const r = run.recall ?? null;
+  if (!r) return '';
+  const rows = r.matches
+    .map((m) => `<li><code>${esc(m.runId)}</code> ${esc(fmtTime(m.at, tz))}: ${esc(m.summary)} <span class="muted">similarity ${esc(m.similarity)}${m.grade ? `, that call was graded ${esc(m.grade)}` : ''}</span></li>`)
+    .join('');
+  return `<h4>Memory</h4>
+<p>${r.matches.length ? `${plural(r.matches.length, 'similar past incident')}` : 'First incident of its kind in memory'}; ${r.recurrences} of the same state in the last ${esc(r.thresholds['window_days'])} days. ${r.recurring ? '<strong>Recurring</strong>: escalated even if the repair verifies.' : 'Not recurring.'} <span class="muted">${esc(BACKEND_LABEL[r.backend] ?? r.backend)}, namespace <code>${esc(r.namespace)}</code>, minimum similarity ${esc(r.thresholds['min_similarity'])}.</span></p>
+${rows ? `<ul>${rows}</ul>` : ''}`;
+}
+
+function briefSection(run: MorningRun): string {
+  const b = run.brief ?? null;
+  if (!b) return '';
+  const stories = b.stories
+    .map((s) => `<li><a href="${esc(/^https?:\/\//.test(s.url) ? s.url : '#')}" rel="noreferrer noopener">${esc(s.title)}</a> <span class="muted">score ${esc(s.score)}, ${esc(s.source || 'unknown source')}</span>${s.summary ? `<br><span class="muted">${esc(s.summary)}</span>` : ''}</li>`)
+    .join('');
+  const skipped = b.skipped
+    .map((s) => `<li>${esc(s.title)}: same story as ${esc(s.duplicateOf.title)} <span class="muted">(${s.duplicateOf.where === 'memory' ? 'briefed before' : 'in this brief'}, similarity ${esc(s.duplicateOf.similarity)})</span></li>`)
+    .join('');
+  return `<h4>Brief${b.confident ? '' : ': none confident'}</h4><p>${esc(b.reason)} <span class="muted">Never posted anywhere. Dedupe memory: ${esc(BACKEND_LABEL[b.memoryBackend] ?? b.memoryBackend)}.</span></p>
+${stories ? `<ol>${stories}</ol>` : ''}${skipped ? `<details><summary>${plural(b.skipped.length, 'duplicate')} skipped</summary><ul>${skipped}</ul></details>` : ''}`;
+}
+
+function gradeSection(run: MorningRun, tz: string): string {
+  const g = run.selfGrade && typeof run.selfGrade === 'object' ? run.selfGrade : null;
+  if (!g) return '';
+  return `<h4>Self-grade of an earlier call</h4>
+<p>This run re-read the pipeline and graded <code>${esc(g.gradedRunId)}</code> (${esc(fmtTime(g.gradedRunAt, tz))}): the call <code>${esc(g.call.state)}</code> was <strong>${esc(g.call.grade)}</strong>. ${esc(g.call.why)}</p>${evidenceTable(g.call.evidence)}
+${g.pick ? `<p>Best-story pick: <strong>${esc(g.pick.grade)}</strong>. ${esc(g.pick.why)}</p>` : ''}`;
+}
+
+function archiveSection(run: MorningRun): string {
+  const a = run.archive ?? null;
+  const errs = run.followupErrors ?? [];
+  const err = errs.length ? `<p class="warn">Follow-up errors (the diagnosis and repair are unaffected): ${esc(errs.join('; '))}</p>` : '';
+  if (!a) return err;
+  return `<p class="muted">Archived to ${esc(BACKEND_LABEL[a.backend] ?? a.backend)}: <code>${esc(a.path)}</code>, ${a.files.map((f) => `${esc(f.name)} (${f.bytes} B)`).join(', ')}.</p>${err}`;
+}
+
+/** What a lane's self-grades say, for the lane header. */
+function gradeTally(runs: readonly MorningRun[]): string {
+  const gs = runs.map((r) => (r.selfGrade && typeof r.selfGrade === 'object' ? r.selfGrade : null)).filter((g) => g !== null);
+  if (gs.length === 0) return 'No call graded yet: a call is graded the next day, from facts read then.';
+  const n = (v: string): number => gs.filter((g) => g.call.grade === v).length;
+  const picks = gs.filter((g) => g.pick);
+  return `Self-grades: ${n('correct')} correct, ${n('wrong')} wrong, ${n('unverifiable')} unverifiable${picks.length ? `; best-story picks ${picks.filter((g) => g.pick?.grade === 'held').length} held of ${picks.length}` : ''}.`;
 }
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -126,13 +183,22 @@ function lane(l: LaneData, cfg: AppConfig, now: Date, open: string | null): stri
     verified: l.runs.filter((r) => r.outcome === 'repaired').length,
     rolledBack: l.runs.filter((r) => r.repair?.rolledBack).length,
   };
+  const gradedBy = new Map<string, { by: string; grade: string }>();
+  for (const r of l.runs) {
+    const g = r.selfGrade && typeof r.selfGrade === 'object' ? r.selfGrade : null;
+    if (g) gradedBy.set(g.gradedRunId, { by: r.id, grade: g.call.grade });
+  }
+  const gradeNote = (id: string): string => {
+    const g = gradedBy.get(id);
+    return g ? ` <span class="muted">Graded the next day: ${esc(g.grade)} (by <code>${esc(g.by)}</code>).</span>` : '';
+  };
   const mornings = days
     .map((day) => {
       const runs = byDay.get(day) ?? [];
       if (runs.length === 0) return `<li class="morning empty"><span class="day">${esc(day)}</span> <span class="muted">no run</span></li>`;
       return `<li class="morning"><h3>${esc(day)}</h3><ul class="runs">${runs
         .map(
-          (r) => `<li class="run"><details${open === r.id || r.outcome === 'in_progress' ? ' open' : ''}><summary><span class="time">${esc(fmtTime(r.startedAt, tz))}</span> <span class="state">${esc(r.diagnosis ? STATE_LABELS[r.diagnosis.state] : 'Observing')}</span>${r.diagnosis ? ` <code>${esc(r.diagnosis.state)}</code> ${esc(r.diagnosis.ruleId)}` : ''}. ${esc(OUTCOME_LABEL[r.outcome])}. <span class="muted">${esc(deadlineText(r, tz))}. ${esc(costText(r))}. Trigger: ${esc(r.trigger)}.</span>${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</summary>${runDetails(r, tz)}</details></li>`,
+          (r) => `<li class="run"><details${open === r.id || r.outcome === 'in_progress' ? ' open' : ''}><summary><span class="time">${esc(fmtTime(r.startedAt, tz))}</span> <span class="state">${esc(r.diagnosis ? STATE_LABELS[r.diagnosis.state] : 'Observing')}</span>${r.diagnosis ? ` <code>${esc(r.diagnosis.state)}</code> ${esc(r.diagnosis.ruleId)}` : ''}. ${esc(OUTCOME_LABEL[r.outcome])}. <span class="muted">${esc(deadlineText(r, tz))}. ${esc(costText(r))}. Trigger: ${esc(r.trigger)}.</span>${gradeNote(r.id)}${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</summary>${runDetails(r, tz)}</details></li>`,
         )
         .join('')}</ul></li>`;
     })
@@ -140,7 +206,7 @@ function lane(l: LaneData, cfg: AppConfig, now: Date, open: string | null): stri
   return `<section class="lane" id="${esc(l.source.toLowerCase())}">
 <h2><span class="src">${esc(l.source)}</span> ${esc(l.title)}</h2>
 <p>${esc(l.description)}</p>
-<p class="counters">Last 7 days: ${plural(counters.runs, 'run')}, ${plural(counters.attempted, 'repair')} attempted, ${counters.verified} verified, ${counters.rolledBack} rolled back.</p>
+<p class="counters">Last 7 days: ${plural(counters.runs, 'run')}, ${plural(counters.attempted, 'repair')} attempted, ${counters.verified} verified, ${counters.rolledBack} rolled back. ${esc(gradeTally(l.runs))}</p>
 ${l.events && l.events.length ? `<details class="events"><summary>Simulator events</summary><ul>${l.events.map((e) => `<li><span class="muted">${esc(fmtTime(e.at, tz))}</span> ${esc(e.kind)}: ${esc(e.detail)}</li>`).join('')}</ul></details>` : ''}
 <ol class="timeline">${mornings}</ol>
 </section>`;

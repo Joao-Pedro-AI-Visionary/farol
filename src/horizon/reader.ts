@@ -19,6 +19,8 @@ export interface HorizonReader {
   feedScores(days: 7, maxPages: number): Promise<number[]>;
   /** Ids of every projected item of the last `days` days, up to `maxPages` pages of 100. */
   feedIds(days: 7, maxPages: number): Promise<number[]>;
+  /** Every projected item of the last `days` days, newest first, up to `maxPages` pages of 100. */
+  feedItems(days: 7, maxPages: number): Promise<FeedItem[]>;
   /** Item detail, or null when the id does not exist (404). */
   item(id: number): Promise<ItemDetail | null>;
   timeline(days: number): Promise<TimelineBucket[]>;
@@ -52,6 +54,9 @@ export function createHorizonReader(baseUrl: string, http: HttpClient): HorizonR
     },
     async feedIds(days, maxPages) {
       return (await pages(days, maxPages)).map((it) => it.item_id);
+    },
+    async feedItems(days, maxPages) {
+      return pages(days, maxPages);
     },
     async item(id) {
       if (!Number.isInteger(id) || id <= 0) throw new HorizonReadError(`invalid item id ${id}`);

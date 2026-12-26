@@ -2,6 +2,7 @@
 // part of AppConfig, so the config object can be logged or shown safely;
 // they are read through the dedicated functions at the bottom.
 
+import type { FollowupConfig } from './followup.ts';
 import { parseHHMM, type LocalTime } from './time.ts';
 
 export interface Thresholds {
@@ -65,6 +66,32 @@ export interface LlmConfig {
 
 export type AdminMode = 'gateway' | 'env-token' | 'none';
 
+export interface PineconeConfig {
+  /** Connector gateway for api.pinecone.io (hosted inference: POST /embed). */
+  readonly inferenceUrl: string;
+  /** Base of the index data plane (POST /vectors/upsert, /query). */
+  readonly indexUrl: string;
+  readonly indexName: string;
+  readonly model: string;
+  readonly dimension: number;
+}
+
+export interface BoxConfig {
+  /** <Box connector gateway>/2.0 */
+  readonly apiRoot: string;
+  /** Root for /files/content uploads; defaults to apiRoot. */
+  readonly uploadRoot: string;
+  readonly rootFolderId: string;
+}
+
+export interface StepFourConfig {
+  /** null = the local stand-in (the Pinecone connection is not set up). */
+  readonly pinecone: PineconeConfig | null;
+  /** null = the local stand-in (the Box connection is not set up). */
+  readonly box: BoxConfig | null;
+  readonly followup: FollowupConfig;
+}
+
 export interface AppConfig {
   readonly dataDir: string;
   readonly host: string;
@@ -93,6 +120,8 @@ export interface AppConfig {
    * read-only view; the full control room stays behind the Sprite's private URL auth.
    */
   readonly readOnly: boolean;
+  /** Build step 4: Pinecone memory, Box archive, brief and self-grade. */
+  readonly stepFour: StepFourConfig;
 }
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -123,6 +152,41 @@ function url(env: Env, key: string, fallback: string | null): string | null {
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error(`${key} must be http(s)`);
   return raw.replace(/\/+$/, '');
+}
+
+function stepFour(env: Env): StepFourConfig {
+  const pcGateway = url(env, 'FAROL_PINECONE_GATEWAY_URL', null);
+  const pcIndex = url(env, 'FAROL_PINECONE_INDEX_URL', null);
+  if ((pcGateway === null) !== (pcIndex === null)) {
+    throw new Error('Pinecone needs both FAROL_PINECONE_GATEWAY_URL (inference) and FAROL_PINECONE_INDEX_URL (index data plane), or neither');
+  }
+  const boxGateway = url(env, 'FAROL_BOX_GATEWAY_URL', null);
+  const boxUpload = url(env, 'FAROL_BOX_UPLOAD_ROOT', null);
+  const folderId = env['FAROL_BOX_FOLDER_ID']?.trim() || '0';
+  if (!/^\d{1,20}$/.test(folderId)) throw new Error('FAROL_BOX_FOLDER_ID must be a numeric Box folder id');
+  return {
+    pinecone:
+      pcGateway && pcIndex
+        ? {
+            inferenceUrl: pcGateway,
+            indexUrl: pcIndex,
+            indexName: env['FAROL_PINECONE_INDEX']?.trim() || 'farol',
+            model: env['FAROL_PINECONE_MODEL']?.trim() || 'llama-text-embed-v2',
+            dimension: num(env, 'FAROL_PINECONE_DIMENSION', 1024, 2, 4096),
+          }
+        : null,
+    box: boxGateway ? { apiRoot: `${boxGateway}/2.0`, uploadRoot: boxUpload ?? `${boxGateway}/2.0`, rootFolderId: folderId } : null,
+    followup: {
+      briefSize: num(env, 'FAROL_BRIEF_SIZE', 5, 1, 20),
+      briefWindowH: num(env, 'FAROL_BRIEF_WINDOW_H', 24, 1, 168),
+      recallTopK: num(env, 'FAROL_RECALL_TOP_K', 5, 1, 20),
+      recurrenceWindowDays: num(env, 'FAROL_RECURRENCE_WINDOW_DAYS', 7, 1, 60),
+      recurrenceThreshold: num(env, 'FAROL_RECURRENCE_THRESHOLD', 2, 1, 50),
+      gradeMinAgeH: num(env, 'FAROL_GRADE_MIN_AGE_H', 20, 0, 168),
+      gradeMaxAgeH: num(env, 'FAROL_GRADE_MAX_AGE_H', 72, 1, 720),
+      gradeMaxReads: num(env, 'FAROL_GRADE_MAX_READS', 60, 5, 300),
+    },
+  };
 }
 
 export const DEFAULT_LIVE_BASE_URL = 'https://horizon-api-bzpg.onrender.com';
@@ -183,6 +247,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     },
     breakCooldownSec: num(env, 'FAROL_BREAK_COOLDOWN_SEC', 120, 0, 3600),
     readOnly: flag(env, 'FAROL_READONLY'),
+    stepFour: stepFour(env),
   };
 }
 

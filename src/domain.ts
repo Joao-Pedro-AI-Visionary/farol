@@ -185,6 +185,8 @@ export interface RunCost {
   readonly promptTokens: number;
   readonly completionTokens: number;
   readonly durationMs: number;
+  /** Calls to the memory and archive backends (Pinecone/Box gateways, or zero for the local stand-ins). Absent on runs recorded before build step 4. */
+  readonly connectorRequests?: number;
 }
 
 export interface Escalation {
@@ -211,9 +213,99 @@ export interface MorningRun {
   readonly outcome: RunOutcome;
   readonly escalation: Escalation | null;
   readonly cost: RunCost;
-  /** Self-grade of yesterday's call (build step 4, Pinecone). Null until then. */
-  readonly selfGrade: string | null;
+  /** Similar past incidents found in memory right after the diagnosis (null when healthy or not looked up). */
+  readonly recall: Recall | null;
+  /** The brief this run produced from the feed, best story first; never posted anywhere. */
+  readonly brief: Brief | null;
+  /** This run's grade of an earlier call (~a day old) of the same source, from facts read now. */
+  readonly selfGrade: SelfGrade | null;
+  /** Where the brief, the incident report and the decision log were archived. */
+  readonly archive: ArchiveRecord | null;
+  /** Memory, brief, grade and archive problems; they never change the diagnosis or the repair outcome. */
+  readonly followupErrors: readonly string[];
   /** Free-form note, e.g. which simulated fault a break-it-now run started from. */
   readonly note: string | null;
   readonly error: string | null;
+}
+
+/** Which implementation served a connector-backed feature. `local-standin` = a local stand-in, not the partner service. */
+export type BackendKind = 'pinecone' | 'box' | 'local-standin';
+
+export interface RecalledIncident {
+  readonly runId: string;
+  readonly at: string;
+  readonly state: PipelineState;
+  readonly outcome: RunOutcome;
+  readonly similarity: number;
+  readonly summary: string;
+  /** The grade that incident's call later received, when it has been graded. */
+  readonly grade: GradeValue | null;
+}
+
+export interface Recall {
+  readonly backend: BackendKind;
+  readonly namespace: string;
+  readonly query: string;
+  readonly matches: readonly RecalledIncident[];
+  /** Same-state incidents within the recurrence window, similar enough to count, this one excluded. */
+  readonly recurrences: number;
+  /** True when recurrences reached the threshold: Farol escalates even after a verified repair. */
+  readonly recurring: boolean;
+  readonly thresholds: Readonly<Record<string, EvidenceValue>>;
+}
+
+export interface BriefStory {
+  readonly itemId: number;
+  readonly title: string;
+  readonly url: string;
+  readonly source: string;
+  readonly score: number;
+  readonly summary: string;
+}
+
+export interface SkippedStory {
+  readonly itemId: number;
+  readonly title: string;
+  /** What it duplicates: an earlier briefed story (memory) or a better story in this same brief. */
+  readonly duplicateOf: { readonly itemId: number; readonly title: string; readonly similarity: number; readonly where: 'memory' | 'this-brief' };
+}
+
+export interface Brief {
+  /** False when the run could not vouch for the feed (stall not repaired, inconclusive, error): no confident brief. */
+  readonly confident: boolean;
+  readonly reason: string;
+  /** Best story first. Ranked by the pipeline's own score; code chooses, never a model. */
+  readonly stories: readonly BriefStory[];
+  readonly skipped: readonly SkippedStory[];
+  readonly candidates: number;
+  /** The feed window the candidates came from. */
+  readonly window: { readonly from: string; readonly to: string };
+  readonly memoryBackend: BackendKind;
+}
+
+export type GradeValue = 'correct' | 'wrong' | 'unverifiable';
+
+export interface SelfGrade {
+  readonly gradedRunId: string;
+  readonly gradedRunAt: string;
+  readonly gradedAt: string;
+  /** Was the diagnosis right, judged from what the pipeline did afterwards? */
+  readonly call: { readonly state: PipelineState; readonly grade: GradeValue; readonly why: string; readonly evidence: Readonly<Record<string, EvidenceValue>> };
+  /** Did the best story of that brief hold up once the whole collection was scored? */
+  readonly pick: { readonly grade: 'held' | 'close' | 'missed' | 'unverifiable'; readonly why: string; readonly evidence: Readonly<Record<string, EvidenceValue>> } | null;
+}
+
+export interface ArchivedFile {
+  readonly name: string;
+  readonly bytes: number;
+  /** Box file id, or the local path for the stand-in. */
+  readonly ref: string;
+}
+
+export interface ArchiveRecord {
+  readonly backend: BackendKind;
+  /** Box folder id, or the local directory for the stand-in. */
+  readonly folder: string;
+  readonly path: string;
+  readonly files: readonly ArchivedFile[];
 }

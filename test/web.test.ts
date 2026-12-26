@@ -30,7 +30,11 @@ function fakeRun(source: 'LIVE' | 'SAMPLE', id: string, note: string): MorningRu
     outcome: 'healthy',
     escalation: null,
     cost: { httpRequests: 32, llmCalls: 0, promptTokens: 0, completionTokens: 0, durationMs: 65_000 },
+    recall: null,
+    brief: null,
     selfGrade: null,
+    archive: null,
+    followupErrors: [],
     note,
     error: null,
   };
@@ -45,6 +49,15 @@ describe('control room', () => {
     const stores = { LIVE: new RunStore(dir, 'LIVE'), SAMPLE: new RunStore(dir, 'SAMPLE') };
     stores.LIVE.saveRun(fakeRun('LIVE', 'live-20261226T120000Z-aaaa', 'live note'));
     stores.SAMPLE.saveRun(fakeRun('SAMPLE', 'sample-20261226T120000Z-bbbb', '<script>alert(1)</script>'));
+    const graded: MorningRun = {
+      ...fakeRun('SAMPLE', 'sample-20261226T125000Z-cccc', 'step four'),
+      startedAt: '2026-12-26T12:50:00.000Z',
+      recall: { backend: 'local-standin', namespace: 'farol-sample-incidents', query: 'q', matches: [{ runId: 'sample-20261225T120000Z-dddd', at: '2026-12-25T12:00:00.000Z', state: 'fila_pontuacao_travada', outcome: 'repaired', similarity: 0.93, summary: 'Scoring queue stalled by R5', grade: 'correct' }], recurrences: 1, recurring: false, thresholds: { min_similarity: 0.5, window_days: 7, recurring_at: 2 } },
+      brief: { confident: true, reason: 'Best 1 of 9 stories.', stories: [{ itemId: 7, title: 'Sample: <b>model</b> story', url: 'javascript:alert(1)', source: 'Sample source A', score: 8, summary: 'sum' }], skipped: [{ itemId: 8, title: 'Sample: dup', duplicateOf: { itemId: 7, title: 'Sample: model story', similarity: 0.9, where: 'this-brief' } }], candidates: 9, window: { from: '2026-12-25T12:50:00.000Z', to: '2026-12-26T12:50:00.000Z' }, memoryBackend: 'local-standin' },
+      selfGrade: { gradedRunId: 'sample-20261225T120000Z-dddd', gradedRunAt: '2026-12-25T12:00:00.000Z', gradedAt: '2026-12-26T12:51:00.000Z', call: { state: 'fila_pontuacao_travada', grade: 'correct', why: 'Hindsight agrees.', evidence: { hindsight_state: 'fila_pontuacao_travada' } }, pick: { grade: 'missed', why: 'Item 9 scored 9.', evidence: {} } },
+      archive: { backend: 'local-standin', folder: '/x', path: 'Farol/SAMPLE/2026-12-26/sample-20261226T125000Z-cccc', files: [{ name: 'brief.md', bytes: 120, ref: '/x/brief.md' }] },
+    };
+    stores.SAMPLE.saveRun(graded);
     server = createControlRoom({
       config: loadConfig({}),
       stores,
@@ -63,6 +76,20 @@ describe('control room', () => {
   after(async () => {
     await new Promise<void>((r) => server.close(() => r()));
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('shows memory, the brief, the self-grade and the archive, labeled by backend and escaped', async () => {
+    const html = await (await fetch(`${base}/`)).text();
+    assert.match(html, /Self-grades: 1 correct, 0 wrong, 0 unverifiable; best-story picks 0 held of 1/);
+    assert.match(html, /<h4>Memory<\/h4>/);
+    assert.match(html, /that call was graded correct/);
+    assert.match(html, /local stand-in \(connection not set up\)/);
+    assert.ok(html.includes('Sample: &lt;b&gt;model&lt;/b&gt; story'));
+    assert.ok(!html.includes('javascript:alert'), 'non-http story links are dropped');
+    assert.match(html, /was <strong>correct<\/strong>/);
+    assert.match(html, /Best-story pick: <strong>missed<\/strong>/);
+    assert.match(html, /Farol\/SAMPLE\/2026-12-26\/sample-20261226T125000Z-cccc/);
+    assert.match(html, /1 duplicate skipped/);
   });
 
   it('renders both lanes, separately labeled, with the decision table and the fence', async () => {
@@ -85,7 +112,7 @@ describe('control room', () => {
   it('serves runs, run records and decision logs as JSON', async () => {
     const list = (await (await fetch(`${base}/api/runs?source=sample`)).json()) as { source: string; runs: MorningRun[] };
     assert.equal(list.source, 'SAMPLE');
-    assert.equal(list.runs.length, 1);
+    assert.equal(list.runs.length, 2);
     assert.equal((await fetch(`${base}/api/runs?source=both`)).status, 400);
     const run = (await (await fetch(`${base}/api/runs/live-20261226T120000Z-aaaa`)).json()) as MorningRun;
     assert.equal(run.source, 'LIVE');

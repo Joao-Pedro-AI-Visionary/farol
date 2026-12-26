@@ -17,7 +17,7 @@ import type { DataSource, EvidenceValue, MorningRun } from './domain.ts';
 export interface DecisionLogEntry {
   readonly runId: string;
   readonly at: string;
-  readonly kind: 'observation' | 'check' | 'decision' | 'repair_step' | 'verification' | 'outcome';
+  readonly kind: 'observation' | 'check' | 'decision' | 'repair_step' | 'verification' | 'outcome' | 'memory' | 'brief' | 'grade' | 'archive';
   readonly name: string;
   readonly outcome: string;
   readonly summary: string;

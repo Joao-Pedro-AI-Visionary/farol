@@ -31,6 +31,8 @@ export interface HttpResponse {
 export interface RequestOptions {
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: unknown;
+  /** A non-JSON body (e.g. a multipart upload); mutually exclusive with `body`. */
+  readonly rawBody?: { readonly data: string | Uint8Array; readonly contentType: string };
   readonly timeoutMs?: number;
   /** Retries for network errors and 502/503/504. GETs default to 2; writes default to 0. */
   readonly retries?: number;
@@ -52,10 +54,14 @@ export function createHttpClient(opts: { timeoutMs: number; clock: Clock; log: L
     count++;
     const started = Date.now();
     const headers: Record<string, string> = { accept: 'application/json', ...(o.headers ?? {}) };
-    let body: string | undefined;
+    let body: string | Uint8Array | undefined;
+    if (o.body !== undefined && o.rawBody !== undefined) throw new HttpError('parse', `${method} ${url}: both body and rawBody given`);
     if (o.body !== undefined) {
       body = JSON.stringify(o.body);
       headers['content-type'] = 'application/json';
+    } else if (o.rawBody !== undefined) {
+      body = o.rawBody.data;
+      headers['content-type'] = o.rawBody.contentType;
     }
     let res: Response;
     try {

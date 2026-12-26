@@ -5,7 +5,8 @@
 
 import type { Thresholds } from './config.ts';
 import { diagnose, expectedSlot } from './diagnose.ts';
-import type { DataSource, Diagnosis, Escalation, MorningRun, Observation, RepairRecord, RunCost, RunOutcome, RunTrigger } from './domain.ts';
+import type { DataSource, Diagnosis, Escalation, MorningRun, Observation, Recall, RepairRecord, RunCost, RunOutcome, RunTrigger } from './domain.ts';
+import type { Followups } from './followup.ts';
 import type { HttpClient } from './http.ts';
 import { scrub, type Logger } from './log.ts';
 import { observe, type ObserveDeps } from './observe.ts';
@@ -42,7 +43,25 @@ export interface AgentDeps {
   readonly clock: Clock;
   readonly log: Logger;
   readonly repair: RepairFn | null;
+  /** Memory, brief, self-grade and archive (build step 4); null = diagnose and repair only. */
+  readonly followups?: Followups | null;
   readonly note?: string;
+}
+
+/** A stall that keeps coming back is escalated even when this morning's repair verified: the root cause needs a human. */
+export function recurringEscalation(recall: Recall, outcome: RunOutcome, current: Escalation | null): Escalation | null {
+  if (!recall.recurring) return current;
+  const line = `Memory: ${recall.recurrences} similar incidents of this state in the last ${String(recall.thresholds['window_days'] ?? 7)} days (${recall.matches
+    .slice(0, 3)
+    .map((m) => m.runId)
+    .join(', ')}).`;
+  if (outcome === 'repaired') {
+    return {
+      reason: 'Repaired and verified, but this stall keeps coming back. Farol fixes the symptom each time; the cause needs a human.',
+      actions: [line, 'Look at why the pipeline scorer keeps stopping (model quota, credentials, the scorer worker).'],
+    };
+  }
+  return current ? { reason: current.reason, actions: [...current.actions, line] } : current;
 }
 
 function escalationFor(dx: Diagnosis): Escalation | null {
@@ -96,7 +115,11 @@ export async function runMorning(deps: AgentDeps): Promise<MorningRun> {
     outcome: 'in_progress',
     escalation: null,
     cost: { httpRequests: 0, llmCalls: 0, promptTokens: 0, completionTokens: 0, durationMs: 0 },
+    recall: null,
+    brief: null,
     selfGrade: null,
+    archive: null,
+    followupErrors: [],
     note: deps.note ?? null,
     error: null,
   };
@@ -109,6 +132,22 @@ export async function runMorning(deps: AgentDeps): Promise<MorningRun> {
   log.info('run started', { trigger: deps.trigger });
 
   let llm = { calls: 0, promptTokens: 0, completionTokens: 0 };
+  const fu = deps.followups ?? null;
+  const connectorStart = fu ? fu.requests() : 0;
+  const errors: string[] = [];
+  /** A follow-up never changes the diagnosis or the repair: its failure is recorded and the run goes on. */
+  const follow = async <T>(kind: 'memory' | 'brief' | 'grade' | 'archive', what: string, fn: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await fn();
+    } catch (err) {
+      const message = scrub(err instanceof Error ? err.message : String(err));
+      errors.push(`${what}: ${message}`);
+      log.warn('follow-up failed', { what, error: message });
+      appendLog({ at: clock.now().toISOString(), kind, name: what, outcome: 'error', summary: message, evidence: {} });
+      save({ followupErrors: [...errors] });
+      return null;
+    }
+  };
   try {
     const observation = await observe({ ...deps.observe, source: deps.source, log, clock, http: deps.http, thresholds: th });
     save({ observation });
@@ -137,6 +176,22 @@ export async function runMorning(deps: AgentDeps): Promise<MorningRun> {
     save({ diagnosis });
     log.info('diagnosis', { state: diagnosis.state, rule: diagnosis.ruleId });
 
+    let recall: Recall | null = null;
+    if (fu && diagnosis.state !== 'saudavel') {
+      recall = await follow('memory', 'recall', () => fu.recall(id, diagnosis, clock.now()));
+      if (recall) {
+        save({ recall });
+        appendLog({
+          at: clock.now().toISOString(),
+          kind: 'memory',
+          name: 'recall',
+          outcome: recall.recurring ? 'recurring' : recall.matches.length ? 'similar_found' : 'first_of_its_kind',
+          summary: `${recall.matches.length} similar past incidents, ${recall.recurrences} of the same state inside ${String(recall.thresholds['window_days'])} days (${recall.backend}).`,
+          evidence: { backend: recall.backend, namespace: recall.namespace, matches: recall.matches.length, recurrences: recall.recurrences, recurring: recall.recurring, top_match: recall.matches[0]?.runId ?? null, top_similarity: recall.matches[0]?.similarity ?? null },
+        });
+      }
+    }
+
     let outcome: RunOutcome;
     let escalation = escalationFor(diagnosis);
     let repair: RepairRecord | null = null;
@@ -153,19 +208,64 @@ export async function runMorning(deps: AgentDeps): Promise<MorningRun> {
     } else {
       outcome = 'escalated';
     }
+    if (recall) escalation = recurringEscalation(recall, outcome, escalation);
+
+    // The deadline is about the pipeline: judged when the diagnosis and repair are done, before the follow-ups.
+    const settled = clock.now();
+    const deadlineMet = deadline === null ? null : settled.getTime() <= Date.parse(deadline) && (outcome === 'healthy' || outcome === 'repaired');
+    save({ repair, outcome, escalation, deadlineMet });
+    appendLog({ at: settled.toISOString(), kind: 'outcome', name: 'run', outcome, summary: escalation?.reason ?? 'No action needed.', evidence: { deadline_met: deadlineMet, recurring: recall?.recurring ?? null } });
+
+    if (fu) {
+      const brief = await follow('brief', 'brief', () => fu.brief(run, outcome, clock.now()));
+      if (brief) {
+        save({ brief });
+        appendLog({
+          at: clock.now().toISOString(),
+          kind: 'brief',
+          name: 'brief',
+          outcome: brief.confident ? 'confident' : 'not_confident',
+          summary: brief.reason,
+          evidence: { stories: brief.stories.length, skipped: brief.skipped.length, candidates: brief.candidates, best_item: brief.stories[0]?.itemId ?? null, best_score: brief.stories[0]?.score ?? null, memory: brief.memoryBackend },
+        });
+      }
+      const grade = await follow('grade', 'self-grade', () => fu.selfGrade(run, clock.now()));
+      if (grade) {
+        save({ selfGrade: grade });
+        appendLog({
+          at: grade.gradedAt,
+          kind: 'grade',
+          name: 'self_grade',
+          outcome: grade.call.grade,
+          summary: `Graded ${grade.gradedRunId}: ${grade.call.why}${grade.pick ? ` Pick: ${grade.pick.grade}.` : ''}`,
+          evidence: { graded_run: grade.gradedRunId, call_state: grade.call.state, call_grade: grade.call.grade, pick_grade: grade.pick?.grade ?? null, ...grade.call.evidence },
+        });
+      }
+      const stored = await follow('memory', 'remember', () => fu.remember(run));
+      if (stored) {
+        appendLog({
+          at: clock.now().toISOString(),
+          kind: 'memory',
+          name: 'remember',
+          outcome: 'ok',
+          summary: `Stored ${stored.incident ? 'the incident' : 'no incident'}, ${stored.stories} briefed stories${run.selfGrade ? `, grade ${stored.gradeStored ? 'attached to the graded incident' : 'kept on this run (the graded call was not an incident)'}` : ''}.`,
+          evidence: { backend: fu.memoryBackend, incident: stored.incident, stories: stored.stories, grade_stored: stored.gradeStored },
+        });
+      }
+    }
 
     const finished = clock.now();
-    const deadlineMet = deadline === null ? null : finished.getTime() <= Date.parse(deadline) && (outcome === 'healthy' || outcome === 'repaired');
-    save({
-      repair,
-      outcome,
-      escalation,
-      finishedAt: finished.toISOString(),
-      deadlineMet,
-      cost: costOf(deps.http.count - httpStart, llm, finished.getTime() - started.getTime()),
-    });
-    appendLog({ at: finished.toISOString(), kind: 'outcome', name: 'run', outcome, summary: escalation?.reason ?? 'No action needed.', evidence: { deadline_met: deadlineMet } });
+    save({ finishedAt: finished.toISOString(), cost: costOf(deps.http.count - httpStart, llm, finished.getTime() - started.getTime(), fu ? fu.requests() - connectorStart : 0) });
     log.info('run finished', { outcome, deadline_met: deadlineMet });
+
+    if (fu) {
+      const archive = await follow('archive', 'archive', () => fu.archive(run, store.readLog(id)));
+      if (archive) {
+        const done = clock.now();
+        save({ archive, cost: costOf(deps.http.count - httpStart, llm, done.getTime() - started.getTime(), fu.requests() - connectorStart) });
+        appendLog({ at: done.toISOString(), kind: 'archive', name: 'archive', outcome: 'ok', summary: `Archived ${archive.files.length} files to ${archive.path} (${archive.backend}).`, evidence: { backend: archive.backend, folder: archive.folder, files: archive.files.map((f) => f.name).join(', ') } });
+      }
+    }
   } catch (err) {
     const message = scrub(err instanceof Error ? err.message : String(err));
     const finished = clock.now();
@@ -176,13 +276,17 @@ export async function runMorning(deps: AgentDeps): Promise<MorningRun> {
       escalation: { reason: 'Farol itself failed during the run.', actions: ['Read the error and the decision log.'] },
       finishedAt: finished.toISOString(),
       deadlineMet: deadline === null ? null : false,
-      cost: costOf(deps.http.count - httpStart, llm, finished.getTime() - started.getTime()),
+      cost: costOf(deps.http.count - httpStart, llm, finished.getTime() - started.getTime(), fu ? fu.requests() - connectorStart : 0),
     });
     appendLog({ at: finished.toISOString(), kind: 'outcome', name: 'run', outcome: 'error', summary: message, evidence: {} });
+    if (fu) {
+      const archive = await follow('archive', 'archive', () => fu.archive(run, store.readLog(id)));
+      if (archive) save({ archive });
+    }
   }
   return run;
 }
 
-function costOf(httpRequests: number, llm: { calls: number; promptTokens: number; completionTokens: number }, durationMs: number): RunCost {
-  return { httpRequests, llmCalls: llm.calls, promptTokens: llm.promptTokens, completionTokens: llm.completionTokens, durationMs };
+function costOf(httpRequests: number, llm: { calls: number; promptTokens: number; completionTokens: number }, durationMs: number, connectorRequests: number): RunCost {
+  return { httpRequests, llmCalls: llm.calls, promptTokens: llm.promptTokens, completionTokens: llm.completionTokens, durationMs, connectorRequests };
 }
