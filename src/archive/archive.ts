@@ -14,7 +14,7 @@ import { join, relative, resolve } from 'node:path';
 export interface ArchiveFile {
   readonly name: string;
   readonly contentType: string;
-  readonly data: string;
+  readonly data: string | Uint8Array;
 }
 
 export interface StoredFile {
@@ -37,6 +37,8 @@ export interface DocumentArchive {
   /** Creates (or reuses) the folder path and stores the files in it; an existing file of the same name gets a new version. */
   store(path: readonly string[], files: readonly ArchiveFile[]): Promise<ArchiveResult>;
   readonly requests: number;
+  /** One cheap call that proves the backend answers (no-op for the stand-in); throws when it does not. */
+  probe(): Promise<void>;
 }
 
 export class ArchiveError extends Error {
@@ -58,6 +60,7 @@ export function createLocalArchive(opts: { dir: string }): DocumentArchive {
   const root = resolve(opts.dir);
   return {
     backend: 'local-standin',
+    async probe() {},
     description: `local stand-in for Box (files under ${root} on the Sprite disk); the Box connection is not set up`,
     requests: 0,
     async store(path, files) {

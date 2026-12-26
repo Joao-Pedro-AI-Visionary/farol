@@ -3,9 +3,9 @@
 // and sends no Authorization header.
 //
 //   apiRoot    – <gateway>/2.0 : POST /folders            (create a folder)
-//   uploadRoot – Box uploads live on upload.box.com/api/2.0; whether the gateway
-//                serves them is checked when the connection is set up
-//                (STATUS.md), so this is configuration, default = apiRoot:
+//   uploadRoot – Box uploads live on upload.box.com/api/2.0; the Sprites gateway
+//                serves them under <gateway>/upload (verified 2026-12-26 from the
+//                Sprite, see STATUS.md), so config passes <gateway>/upload:
 //                POST /files/content          (new file, multipart)
 //                POST /files/{id}/content     (new version on a name conflict)
 // Contract: Box API 2.0 (409 item_name_in_use carries the existing item's id in
@@ -95,6 +95,11 @@ export function createBoxArchive(o: { apiRoot: string; uploadRoot?: string; root
   return {
     backend: 'box',
     description: `Box through the Sprites gateway, under folder ${o.rootFolderId}`,
+    async probe() {
+      requests++;
+      const res = await o.http.request('GET', `${api}/folders/${o.rootFolderId}?fields=id`, { retries: 0, timeoutMs: 15_000 });
+      if (res.status !== 200) throw new ArchiveError(`Box probe: ${describeStatus(res)}`);
+    },
     get requests() {
       return requests;
     },

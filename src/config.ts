@@ -79,9 +79,21 @@ export interface PineconeConfig {
 export interface BoxConfig {
   /** <Box connector gateway>/2.0 */
   readonly apiRoot: string;
-  /** Root for /files/content uploads; defaults to apiRoot. */
+  /**
+   * Root for /files/content uploads. Box serves uploads from upload.box.com; the Sprites Box
+   * gateway routes them under <gateway>/upload (connector usage snippet, verified 2026-12-26).
+   */
   readonly uploadRoot: string;
   readonly rootFolderId: string;
+}
+
+export interface VoiceConfig {
+  /** Deepgram connector gateway (http://sprite.internal/v1/gateway/deepgram/<id>). */
+  readonly gatewayUrl: string;
+  /** TTS model, e.g. flux-haley-en (POST /v2/speak) or aura-2-thalia-en (POST /v1/speak). */
+  readonly model: string;
+  /** Spoken-word budget of the audio brief (about 150 words = 60 s). */
+  readonly maxWords: number;
 }
 
 export interface StepFourConfig {
@@ -89,6 +101,8 @@ export interface StepFourConfig {
   readonly pinecone: PineconeConfig | null;
   /** null = the local stand-in (the Box connection is not set up). */
   readonly box: BoxConfig | null;
+  /** null = no audio brief (the Deepgram connection is not set up). */
+  readonly voice: VoiceConfig | null;
   readonly followup: FollowupConfig;
 }
 
@@ -156,10 +170,13 @@ function url(env: Env, key: string, fallback: string | null): string | null {
 
 function stepFour(env: Env): StepFourConfig {
   const pcGateway = url(env, 'FAROL_PINECONE_GATEWAY_URL', null);
-  const pcIndex = url(env, 'FAROL_PINECONE_INDEX_URL', null);
-  if ((pcGateway === null) !== (pcIndex === null)) {
-    throw new Error('Pinecone needs both FAROL_PINECONE_GATEWAY_URL (inference) and FAROL_PINECONE_INDEX_URL (index data plane), or neither');
-  }
+  const pcIndexName = env['FAROL_PINECONE_INDEX']?.trim() || 'farol';
+  if (!/^[a-z0-9][a-z0-9-]{0,44}$/.test(pcIndexName)) throw new Error('FAROL_PINECONE_INDEX must be a Pinecone index name');
+  // The Sprites Pinecone gateway routes the data plane by index name: <gateway>/indexes/<name>/query etc.
+  // (connector usage snippet, verified 2026-12-26). FAROL_PINECONE_INDEX_URL overrides it.
+  const pcIndex = url(env, 'FAROL_PINECONE_INDEX_URL', pcGateway ? `${pcGateway}/indexes/${pcIndexName}` : null);
+  if (pcIndex !== null && pcGateway === null) throw new Error('FAROL_PINECONE_INDEX_URL needs FAROL_PINECONE_GATEWAY_URL (inference)');
+  const dgGateway = url(env, 'FAROL_DEEPGRAM_GATEWAY_URL', null);
   const boxGateway = url(env, 'FAROL_BOX_GATEWAY_URL', null);
   const boxUpload = url(env, 'FAROL_BOX_UPLOAD_ROOT', null);
   const folderId = env['FAROL_BOX_FOLDER_ID']?.trim() || '0';
@@ -170,12 +187,15 @@ function stepFour(env: Env): StepFourConfig {
         ? {
             inferenceUrl: pcGateway,
             indexUrl: pcIndex,
-            indexName: env['FAROL_PINECONE_INDEX']?.trim() || 'farol',
+            indexName: pcIndexName,
             model: env['FAROL_PINECONE_MODEL']?.trim() || 'llama-text-embed-v2',
             dimension: num(env, 'FAROL_PINECONE_DIMENSION', 1024, 2, 4096),
           }
         : null,
-    box: boxGateway ? { apiRoot: `${boxGateway}/2.0`, uploadRoot: boxUpload ?? `${boxGateway}/2.0`, rootFolderId: folderId } : null,
+    box: boxGateway ? { apiRoot: `${boxGateway}/2.0`, uploadRoot: boxUpload ?? `${boxGateway}/upload`, rootFolderId: folderId } : null,
+    voice: dgGateway
+      ? { gatewayUrl: dgGateway, model: env['FAROL_TTS_MODEL']?.trim() || 'flux-haley-en', maxWords: num(env, 'FAROL_TTS_MAX_WORDS', 150, 20, 400) }
+      : null,
     followup: {
       briefSize: num(env, 'FAROL_BRIEF_SIZE', 5, 1, 20),
       briefWindowH: num(env, 'FAROL_BRIEF_WINDOW_H', 24, 1, 168),

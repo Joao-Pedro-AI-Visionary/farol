@@ -49,6 +49,8 @@ export interface VectorMemory {
   updateMetadata(namespace: string, id: string, metadata: Metadata): Promise<boolean>;
   /** Connector requests made so far (0 for the stand-in). */
   readonly requests: number;
+  /** One cheap call that proves the backend answers (no-op for the stand-in); throws when it does not. */
+  probe(): Promise<void>;
 }
 
 export class MemoryError extends Error {
@@ -144,6 +146,7 @@ export function createLocalMemory(opts: { dir: string; dim?: number }): VectorMe
   const matches = (m: Metadata, filter: Metadata | undefined): boolean => !filter || Object.entries(filter).every(([k, v]) => m[k] === v);
   return {
     backend: 'local-standin',
+    async probe() {},
     description: `local stand-in for Pinecone (hashed word features, ${dim} dimensions, JSON files on the Sprite disk); the Pinecone connection is not set up`,
     duplicateSimilarity: 0.7,
     recallSimilarity: 0.5,

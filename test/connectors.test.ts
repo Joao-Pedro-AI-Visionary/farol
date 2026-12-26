@@ -250,20 +250,62 @@ describe('local stand-ins and configuration', () => {
     }
   });
 
-  it('config: stand-ins by default, both Pinecone URLs or neither, Box under /2.0', () => {
+  it('config: stand-ins by default; gateway routes derived as the Sprites gateway serves them (index by name, Box uploads under /upload)', () => {
     const d = loadConfig({});
     assert.equal(d.stepFour.pinecone, null);
     assert.equal(d.stepFour.box, null);
-    assert.throws(() => loadConfig({ FAROL_PINECONE_GATEWAY_URL: 'http://sprite.internal/v1/gateway/pinecone/c1' }), /both/);
+    assert.equal(d.stepFour.voice, null);
+    assert.throws(() => loadConfig({ FAROL_PINECONE_INDEX_URL: 'http://sprite.internal/v1/gateway/pinecone/c1/indexes/farol' }), /needs FAROL_PINECONE_GATEWAY_URL/);
+    assert.throws(() => loadConfig({ FAROL_PINECONE_GATEWAY_URL: 'http://sprite.internal/v1/gateway/pinecone/c1', FAROL_PINECONE_INDEX: '../x' }), /index name/);
     const c = loadConfig({
       FAROL_PINECONE_GATEWAY_URL: 'http://sprite.internal/v1/gateway/pinecone/c1',
-      FAROL_PINECONE_INDEX_URL: 'http://sprite.internal/v1/gateway/pinecone/c1/index',
       FAROL_BOX_GATEWAY_URL: 'http://sprite.internal/v1/gateway/box/c2/',
       FAROL_BOX_FOLDER_ID: '123',
+      FAROL_DEEPGRAM_GATEWAY_URL: 'http://sprite.internal/v1/gateway/deepgram/c3',
     });
     assert.equal(c.stepFour.pinecone?.model, 'llama-text-embed-v2');
     assert.equal(c.stepFour.pinecone?.dimension, 1024);
-    assert.deepEqual(c.stepFour.box, { apiRoot: 'http://sprite.internal/v1/gateway/box/c2/2.0', uploadRoot: 'http://sprite.internal/v1/gateway/box/c2/2.0', rootFolderId: '123' });
+    assert.equal(c.stepFour.pinecone?.indexUrl, 'http://sprite.internal/v1/gateway/pinecone/c1/indexes/farol');
+    assert.deepEqual(c.stepFour.box, { apiRoot: 'http://sprite.internal/v1/gateway/box/c2/2.0', uploadRoot: 'http://sprite.internal/v1/gateway/box/c2/upload', rootFolderId: '123' });
+    assert.deepEqual(c.stepFour.voice, { gatewayUrl: 'http://sprite.internal/v1/gateway/deepgram/c3', model: 'flux-haley-en', maxWords: 150 });
+    const o = loadConfig({ FAROL_PINECONE_GATEWAY_URL: 'http://sprite.internal/v1/gateway/pinecone/c1', FAROL_PINECONE_INDEX_URL: 'http://localhost:9/idx' });
+    assert.equal(o.stepFour.pinecone?.indexUrl, 'http://localhost:9/idx');
     assert.throws(() => loadConfig({ FAROL_BOX_FOLDER_ID: '../1' }), /numeric/);
+  });
+});
+
+describe('connector probes (one cheap call per run that decides connector or stand-in)', () => {
+  it('Pinecone probe reads describe_index_stats and checks the dimension; Box probe reads the root folder; binary files upload byte for byte', async () => {
+    let dim = 1024;
+    const s = await stub(() => (r) => {
+      if (r.path.endsWith('/describe_index_stats')) return { status: 200, body: { dimension: dim, namespaces: {} } };
+      if (r.path.startsWith('/box/2.0/folders/777')) return { status: 200, body: { id: '777' } };
+      if (r.path === '/box/upload/files/content') return { status: 201, body: { entries: [{ id: '9', size: 4 }] } };
+      return { status: 503, body: { error: 'down' } };
+    });
+    try {
+      const pc = createPineconeMemory({ inferenceUrl: `${s.base}/pc`, indexUrl: `${s.base}/pc/indexes/farol`, indexName: 'farol', model: 'm', dimension: 1024, http });
+      await pc.probe();
+      const probe = s.seen.at(-1)!;
+      assert.equal(probe.method, 'POST');
+      assert.equal(probe.path, '/pc/indexes/farol/describe_index_stats');
+      assert.equal(probe.headers['x-pinecone-api-version'], PINECONE_API_VERSION);
+      noKeyHeaders(probe);
+      dim = 512;
+      await assert.rejects(pc.probe(), /dimension 512, expected 1024/);
+      const box = createBoxArchive({ apiRoot: `${s.base}/box/2.0`, uploadRoot: `${s.base}/box/upload`, rootFolderId: '777', http });
+      await box.probe();
+      assert.equal(s.seen.at(-1)!.path, '/box/2.0/folders/777?fields=id');
+      noKeyHeaders(s.seen.at(-1)!);
+      const down = createBoxArchive({ apiRoot: `${s.base}/nope/2.0`, rootFolderId: '1', http });
+      await assert.rejects(down.probe(), /Box probe: .*503/);
+      const bytes = new Uint8Array([0, 255, 1, 254]);
+      const stored = await box.store([], [{ name: 'brief-audio.wav', contentType: 'audio/wav', data: bytes }]);
+      assert.equal(stored.files[0]?.bytes, 4);
+      const up = s.seen.at(-1)!.body;
+      assert.ok(up.includes(Buffer.from([0, 255, 1, 254])), 'raw bytes in the multipart body');
+    } finally {
+      await s.close();
+    }
   });
 });

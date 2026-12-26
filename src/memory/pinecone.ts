@@ -8,8 +8,8 @@
 //   indexUrl     – the index data plane: POST /vectors/upsert, /query,
 //                  /vectors/update, GET /vectors/fetch
 // API contract: Pinecone REST API version 2025-04 (X-Pinecone-API-Version).
-// How the gateway routes data-plane calls to the index host is checked when the
-// connection is set up (STATUS.md); both bases are configuration.
+// The Sprites gateway routes the data plane by index name, <gateway>/indexes/<name>/...
+// (verified from the Sprite on 2026-12-26, STATUS.md); config derives indexUrl from it.
 
 import { describeStatus, type HttpClient } from '../http.ts';
 import { assertNamespace, MemoryError, type EmbedKind, type Metadata, type VectorMatch, type VectorMemory, type VectorRecord } from './memory.ts';
@@ -76,6 +76,12 @@ export function createPineconeMemory(o: PineconeOptions): VectorMemory {
     description: `Pinecone index ${o.indexName} through the Sprites gateway, embeddings by Pinecone hosted inference (${o.model}, ${o.dimension} dimensions)`,
     duplicateSimilarity: o.duplicateSimilarity ?? 0.85,
     recallSimilarity: o.recallSimilarity ?? 0.75,
+    async probe() {
+      // describe_index_stats: proves the gateway answers and the index exists with the expected dimension.
+      const json = await post(`${index}/describe_index_stats`, {}, 'describe_index_stats');
+      const dim = isObj(json) ? json['dimension'] : null;
+      if (dim !== o.dimension) throw new MemoryError(`Pinecone index ${o.indexName}: dimension ${String(dim)}, expected ${o.dimension}`);
+    },
     get requests() {
       return requests;
     },
