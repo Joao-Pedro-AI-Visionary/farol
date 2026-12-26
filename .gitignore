@@ -7,3 +7,8 @@ data/
 .sprite
 # private build brief, not part of the public repository
 MISSAO-FAROL.md
+# a local copy of the Sprite env or any key material; never commit
+farol.env
+*.pem
+*.key
+*.p12

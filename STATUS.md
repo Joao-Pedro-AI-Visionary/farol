@@ -1,6 +1,62 @@
 # STATUS — Farol (Hack-mas Fly.io)
 
-Atualizado: 2026-12-26 (sáb), ~16:10 BRT, fim do passe 5 (pernas reais dos conectores). Tudo marcado "provado" foi conferido neste passe, no Sprite ou com os testes. O que não foi provado está escrito como pendente.
+Atualizado: 2026-12-26 (sáb), ~16:55 BRT, fim do passe 6 (pronto pra publicar, esperando o dono). Tudo marcado "provado" foi conferido neste passe. O que não foi provado está escrito como pendente.
+
+## Passe 6: pronto pra publicação (26/12, até 16:55 BRT)
+
+**Resumo.** O que é da sessão de build está feito e conferido. **O que falta é do dono**: criar e empurrar o repositório público, aprovar e publicar o post, enviar o formulário. Nada foi postado, enviado nem empurrado.
+
+### Já commitado no passe 6 (conferido nesta continuação, não refeito)
+
+- Autoria: os 20 commits são `Jpdev <dev.jp.991@gmail.com>` como autor e committer; zero `Co-Authored-By`/`Signed-off-by` (`git log --all --format=...`).
+- `329e13d` README de jurado; `478e52b` visão pública só-leitura (`FAROL_READONLY`); `36a49aa` `demo.mp4`.
+
+### 1. Visão pública só-leitura: no ar, provada de fora, sem login (16:51 BRT)
+
+URL (a mesma, byte a byte, da linha 5 do README): **https://view--farol--default--joao-pedro-teixeira-rocha.sprites.app**
+
+| Requisição anônima (curl desta máquina) | Resposta |
+|---|---|
+| `GET /` | 200 `text/html`, 96 KB; 0 tags `<form>`; texto "read-only view of the control room. It has no action routes..." |
+| `GET /healthz` | 200 |
+| `GET /api/runs` | 200 JSON, raia LIVE |
+| `GET /api/runs?source=sample` | 200, última rodada `sample-20261226T194359Z-70b9` (a do vídeo, checkpoint `v11`) |
+| `POST /break`, `GET /break`, `PUT`/`DELETE`/`PATCH /break`, `POST /` | **404** todos |
+| `POST /break` com `Origin` da própria URL e `Sec-Fetch-Site: same-origin` | **404** |
+
+A página mostra as 9 rodadas: LIVE `live-20261226T173836Z-878f`, `...180408Z-6618`, `...185358Z-02d7`, `...185813Z-dccf`; SAMPLE `sample-20261226T174022Z-03d7`, `...190015Z-9178`, `...190256Z-2f56`, `...194128Z-8d28`, `...194359Z-70b9`.
+
+Serviços (`fly sprites services list -s farol`): `http` 8080 e `view` 8081, os dois `running`, `restart always`. O `view` roda de `/home/sprite/farol-view/`. A URL privada continua fechada: `farol-b6cv7.sprites.app/api/runs` → 302, e a URL por serviço do `http` (`http--farol--...sprites.app`) `GET /api/runs` → 302, `POST /break` → 302. **Nenhum deploy neste passe**: o serviço já estava no ar, nada tocou na `guard-1630` (próxima `2026-12-26T20:15:00Z` = 17:15 BRT, `enabled`) nem na `guard-0730` (27/12 08:15).
+
+### 2. Cópia do demo
+
+`~/workspace/goals/hack-mas-da-fly-io-agente-pessoal-em-sprite/files/demo.mp4` existe e é idêntica à do repositório: sha256 `c86e04dc645cf5538e744b8ecedc1c5c4c5b40b18600359191cba1403c45bca2` nas duas. `ffprobe`: H.264 1280x720, 100,13 s, 6.092.922 B.
+
+### 3 e 4. Post e formulário (rascunhos, nada enviado)
+
+- **Formulário lido na fonte** (https://fly.io/hackmas/ → Google Form "Hackmas: submit your agent"): 10 campos, 8 obrigatórios: nome, e-mail, e-mail da conta Fly (opcional), nome do agente, "o que faz" (1-2 frases), conectores usados, link do código (repositório GitHub público), **link da demo ("tell your agent to make the url public", ou seja, a URL pública do Sprite)**, **link do post no X/Bluesky/LinkedIn/Reddit marcando @flydotio**, e "mais alguma coisa" (opcional). Prazo do formulário: "11:59 PM Pacific on January 1" = 04:59 BRT de 02/01.
+- `docs/submission.md`: os 10 campos na ordem do formulário, prontos pra colar. Faltam do dono: confirmar o nome completo, o e-mail da conta Fly se for outro, e o link do post. A descrição segue a do plano v3, corrigida pro que o agente faz de fato (duas acordadas por dia, 45 min depois de cada coleta, em vez de "5 a.m.").
+- `docs/social-post.md`: versão X (276 caracteres contando o link como 23, + resposta opcional de 259 com a URL ao vivo) e versão LinkedIn, ambas com @flydotio, o repositório e o vídeo **anexado como vídeo nativo** (a página diz que vídeo dá "bonus points"). Nenhuma afirmação de reparo em produção.
+
+### 5. Higiene pré-publicação
+
+- `.gitignore`: já cobria `node_modules/`, `data/`, `*.log`, `.env`, `.env.*`, `.sprite`, `MISSAO-FAROL.md`. Acrescentei `farol.env`, `*.pem`, `*.key`, `*.p12`. `git status --ignored`: só `.sprite`, `MISSAO-FAROL.md`, `data/`, `node_modules/` ignorados; nenhum deles está ou esteve no histórico.
+- **Varredura de segredos** (sem gitleaks/trufflehog nesta máquina; regex de chaves `sk-`, `sk-or-v1-`, `pcsk_`, `ghp_`, `github_pat_`, `AKIA`, `xox*`, `AIza`, JWT, `PRIVATE KEY`, `Bearer`, `FlyV1`, `fm1_/fm2_`, `token=...`, hex de 40+), na árvore e em todas as linhas adicionadas do histórico inteiro (`git log --all -p`, menos `package-lock.json` e `demo.mp4`): **só 2 achados, os dois falsos de teste**: `sk-local-test-key-123456` (`test/scorer.test.ts:71`) e `redirect-test-token-9876` (`test/admin.integration.test.ts:67`). Nenhum arquivo `.env`/chave/`data/` jamais commitado; o único env no histórico é `ops/farol.env.example`, só com comentários e `<connection_id>`.
+- **Pessoal × trabalho**: nenhuma menção ao e-mail ou aos projetos do trabalho na árvore nem no histórico. Os ids das conexões (README/STATUS) não são segredo: o gateway só atende de dentro do Sprite.
+- **Decisão do dono antes do push**: a linha do passe 5 neste STATUS cita pelo nome o outro índice do projeto Pinecone (aquele que o Farol não tocou) e está no histórico. Se esse projeto for do trabalho, o nome não deveria ir pra um repositório público: dá pra tirar da árvore agora, mas tirar do histórico exige reescrever o histórico de novo. Não mexi.
+- `LICENSE` (MIT) criado: o README e o `package.json` já declaravam MIT, mas o arquivo não existia.
+
+### 6. Suíte
+
+`npm run check` local (16:53 BRT): typecheck + **121 testes, 121 passam**, 0 falham, 0 pulados. Bate com o "121 tests" do README.
+
+### O que falta, e é do dono (nada disso a sessão faz sozinha)
+
+1. **Criar o repositório público e empurrar.** `https://github.com/Joao-Pedro-AI-Visionary/farol` → 404 às 16:53 BRT (a conta existe, 200). O repo local não tem remoto. O README, o post e o formulário apontam pra essa URL.
+2. Decidir sobre o nome do índice citado no histórico (acima) **antes** do push.
+3. Vetar ou confirmar o nome "Farol" (plano v3); aprovar e publicar o post com o `demo.mp4` anexado.
+4. Enviar o formulário uma vez (até 31/12 pelo alvo interno).
+5. Depois das 17:15: conferir a `guard-1630` (`trigger: automation`, deadline 17:45, os três `connector`, áudio, pasta no Box). Ela vai aparecer sozinha na visão pública.
 
 ## Passe 5: pernas reais dos conectores (26/12, 15:40 a 16:10 BRT)
 
