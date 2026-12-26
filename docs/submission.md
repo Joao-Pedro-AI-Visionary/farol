@@ -1,6 +1,6 @@
-# Hack-mas submission form (ready to paste, not sent)
+# Hack-mas submission form (SENT)
 
-Status: **not sent.** Repository is public and the social post is up (both done 2026-12-26). The owner sends the form himself, once (one entry per person).
+Status: **SENT on 2026-12-26 at 17:08 BRT**, once, with exactly the values below. The form answered: "A sua resposta foi registada." Prizes are announced by email between 4 and 7 January 2027.
 
 - Form: "Hackmas: submit your agent", https://docs.google.com/forms/d/e/1FAIpQLSfyfa0GMCBakU0rt54H54aFKYaVroS7R0yL96fNtbItREuRxg/viewform (linked from https://fly.io/hackmas/, read on 2026-12-26).
 - Deadline, from the form: "Submissions are due by 11:59 PM Pacific on January 1" (04:59 BRT on 2 January 2027). Internal target: 31 December.
